@@ -117,6 +117,39 @@
 
   let robotMapPos = { col: 3, row: 2 };
 
+  // ── PLANIFICADOR A* (publicado por Ayolo_cuda vía MQTT) ──────
+  /**
+   * Estructura del laberinto — tópico retenido `robot/planificador/grafo`.
+   * Null mientras la fuente sea Firebase o el planificador no haya publicado:
+   * en ese caso BodegaView cae al grafo estático de respaldo.
+   * @type {{ cell_size: number, nodes: string[], graph_connections: Record<string, string[]>, positions: Record<string, number[]> } | null}
+   */
+  let mazeGraph = null;
+
+  /**
+   * Última ruta A* — tópico retenido `robot/planificador/ruta`.
+   * @type {{ nodo_actual: string|null, nodo_siguiente: string|null, nodo_destino: string|null, ruta_completa: string[], nodo_bloqueado: string|null, x_ref: number, y_ref: number, timestamp: number } | null}
+   */
+  let plannerRoute = null;
+
+  /** Nodo del robot según la cámara (`robot/camara/nodo_actual`, ~10 Hz). */
+  let robotNodeLabel = '';
+
+  /**
+   * Parsea un payload JSON del planificador sin tumbar la suscripción si llega
+   * un mensaje corrupto o truncado.
+   * @param {string} raw
+   * @param {string} topic
+   */
+  function parsePlannerPayload(raw, topic) {
+    try {
+      return JSON.parse(raw);
+    } catch (err) {
+      console.error(`[MQTT] Payload JSON inválido en ${topic}:`, err);
+      return null;
+    }
+  }
+
   let currentMission = {
     id:          'MSN-2041',
     description: 'Reabastecimiento — Estante C-12',
@@ -221,6 +254,18 @@
       subscribeTopic(T.d_pared_izq,     v => { telemetry.dist_pared_izq     = parseFloat(v) || 0; telemetry = telemetry; });
       subscribeTopic(T.d_pared_trasera, v => { telemetry.dist_pared_trasera = parseFloat(v) || 0; telemetry = telemetry; });
       subscribeTopic(T.pilas,           v => { telemetry.pilas              = parseFloat(v) || 0; telemetry = telemetry; });
+
+      // ── Planificador A* — payloads JSON retenidos ──────────────
+      const P = mqttTopics.planificador;
+      subscribeTopic(P.grafo, (raw) => {
+        const parsed = parsePlannerPayload(raw, P.grafo);
+        if (parsed?.graph_connections) mazeGraph = parsed;
+      });
+      subscribeTopic(P.ruta, (raw) => {
+        const parsed = parsePlannerPayload(raw, P.ruta);
+        if (parsed) plannerRoute = parsed;
+      });
+      subscribeTopic(mqttTopics.camara.nodo_actual, (v) => { robotNodeLabel = v.trim(); });
     });
 
     client.on('error', (err) => {
@@ -236,6 +281,10 @@
   function stopMQTT() {
     mqttStatus.set('disconnected');
     disconnectMQTT();
+    // Sin MQTT no hay planificador: BodegaView vuelve al grafo estático.
+    mazeGraph      = null;
+    plannerRoute   = null;
+    robotNodeLabel = '';
   }
 
   // ============================================================
@@ -635,6 +684,9 @@
         {robotMapPos}
         {telemetry}
         {writeValue}
+        {mazeGraph}
+        {plannerRoute}
+        {robotNodeLabel}
       />
     {/if}
   </main>

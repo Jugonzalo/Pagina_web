@@ -9,6 +9,23 @@
   /** @type {(paths: {firebase: string, mqtt: string}, value: string|number) => void} */
   export let writeValue;
 
+  /**
+   * Estructura del laberinto publicada por Ayolo_cuda (`robot/planificador/grafo`).
+   * Es la fuente de verdad de qué nodos y conexiones existen. Null en modo
+   * Firebase o antes del primer mensaje: entonces se usa FALLBACK_CONNECTIONS.
+   * @type {{ cell_size: number, nodes: string[], graph_connections: Record<string, string[]>, positions: Record<string, number[]> } | null}
+   */
+  export let mazeGraph = null;
+
+  /**
+   * Ruta A* vigente (`robot/planificador/ruta`).
+   * @type {{ nodo_actual: string|null, nodo_siguiente: string|null, nodo_destino: string|null, ruta_completa: string[], nodo_bloqueado: string|null } | null}
+   */
+  export let plannerRoute = null;
+
+  /** Nodo del robot según `robot/camara/nodo_actual`. @type {string} */
+  export let robotNodeLabel = '';
+
   // Track the last selected node for visual feedback
   let selectedNode = '';
 
@@ -121,118 +138,188 @@
     }
   });
 
-  // Define nodes in the maze
-  const nodes = [
-    // Row 4 (y = 120 cm)
-    { label: "04", x: 0, y: 120, col: 0, row: 4, id: "ID 8", idX: 0, idY: -25, anchor: "middle" },
-    { label: "14", x: 30, y: 120, col: 1, row: 4, id: null },
-    { label: "24", x: 60, y: 120, col: 2, row: 4, id: "ID 9", idX: 0, idY: -25, anchor: "middle" },
-    { label: "44", x: 120, y: 120, col: 4, row: 4, id: "ID 12", idX: 0, idY: -25, anchor: "middle" },
-    { label: "54", x: 150, y: 120, col: 5, row: 4, id: "ID 13", idX: 0, idY: -25, anchor: "middle" },
+  // ── GRAFO DE RESPALDO ─────────────────────────────────────────
+  // Espejo de `graph_connections` de Ayolo_cuda. Solo se usa cuando el
+  // planificador no está publicando (modo Firebase o MQTT aún sin datos).
+  /** @type {Record<string, string[]>} */
+  const FALLBACK_CONNECTIONS = {
+    "00": ["10", "01"], "01": ["00", "02"], "02": ["01"], "03": ["04", "13"], "04": ["03", "14"],
+    "10": ["00", "20"], "11": ["12", "21"], "12": ["11", "13", "22"], "13": ["03", "12"], "14": ["04", "24"],
+    "20": ["10", "30"], "21": ["22", "11"], "22": ["21", "32", "12", "23"], "23": ["24", "33", "22"], "24": ["14", "23", "34"],
+    "30": ["31", "20"], "31": ["30", "32"], "32": ["22", "31"], "33": ["23", "43"], "34": ["24"],
+    "40": ["50", "41"], "41": ["40", "42"], "42": ["41"], "43": ["33", "44"], "44": ["43", "54"],
+    "50": ["40", "51"], "51": ["50", "52"], "52": ["51", "53"], "53": ["52", "54"], "54": ["53", "44"],
+  };
 
-    // Row 3 (y = 90 cm)
-    { label: "03", x: 0, y: 90, col: 0, row: 3, id: "ID 7", idX: 0, idY: -25, anchor: "middle" },
-    { label: "13", x: 30, y: 90, col: 1, row: 3, id: "ID 6", idX: 0, idY: -25, anchor: "middle" },
-    { label: "23", x: 60, y: 90, col: 2, row: 3, id: "ID 10", idX: -25, idY: 20, anchor: "end" },
-    { label: "33", x: 90, y: 90, col: 3, row: 3, id: null },
-    { label: "43", x: 120, y: 90, col: 4, row: 3, id: "ID 11", idX: 25, idY: 20, anchor: "start" },
-    { label: "53", x: 150, y: 90, col: 5, row: 3, id: null },
+  const FALLBACK_CELL_SIZE = 30;
 
-    // Row 2 (y = 60 cm)
-    { label: "02", x: 0, y: 60, col: 0, row: 2, id: "ID 0", idX: 0, idY: -25, anchor: "middle" },
-    { label: "12", x: 30, y: 60, col: 1, row: 2, id: null },
-    { label: "22", x: 60, y: 60, col: 2, row: 2, id: "ID 3", idX: -22, idY: -20, anchor: "end" },
-    { label: "32", x: 90, y: 60, col: 3, row: 2, id: "ID 2", idX: 22, idY: -20, anchor: "start" },
-    { label: "42", x: 120, y: 60, col: 4, row: 2, id: "ID 16", idX: 22, idY: -20, anchor: "start" },
-    { label: "52", x: 150, y: 60, col: 5, row: 2, id: null },
+  // Metadata visual por nodo (marcadores ArUco y offsets de su etiqueta).
+  // No define qué nodos existen — eso lo dicta el grafo del planificador.
+  const nodeMeta = [
+    { label: "04", id: "ID 8",  idX: 0,   idY: -25, anchor: "middle" },
+    { label: "24", id: "ID 9",  idX: 0,   idY: -25, anchor: "middle" },
+    { label: "44", id: "ID 12", idX: 0,   idY: -25, anchor: "middle" },
+    { label: "54", id: "ID 13", idX: 0,   idY: -25, anchor: "middle" },
 
-    // Row 1 (y = 30 cm)
-    { label: "01", x: 0, y: 30, col: 0, row: 1, id: null },
-    { label: "11", x: 30, y: 30, col: 1, row: 1, id: "ID 5", idX: -22, idY: 20, anchor: "end" },
-    { label: "21", x: 60, y: 30, col: 2, row: 1, id: "ID 4", idX: 22, idY: 20, anchor: "start" },
-    { label: "31", x: 90, y: 30, col: 3, row: 1, id: null },
-    { label: "41", x: 120, y: 30, col: 4, row: 1, id: null },
-    { label: "51", x: 150, y: 30, col: 5, row: 1, id: null },
+    { label: "03", id: "ID 7",  idX: 0,   idY: -25, anchor: "middle" },
+    { label: "13", id: "ID 6",  idX: 0,   idY: -25, anchor: "middle" },
+    { label: "23", id: "ID 10", idX: -25, idY: 20,  anchor: "end" },
+    { label: "43", id: "ID 11", idX: 25,  idY: 20,  anchor: "start" },
 
-    // Row 0 (y = 0 cm)
-    { label: "00", x: 0, y: 0, col: 0, row: 0, id: null },
-    { label: "10", x: 30, y: 0, col: 1, row: 0, id: null },
-    { label: "20", x: 60, y: 0, col: 2, row: 0, id: null },
-    { label: "30", x: 90, y: 0, col: 3, row: 0, id: "ID 1", idX: 0, idY: -25, anchor: "middle" },
-    { label: "40", x: 120, y: 0, col: 4, row: 0, id: "ID 15", idX: 22, idY: -20, anchor: "start" },
-    { label: "50", x: 150, y: 0, col: 5, row: 0, id: "ID 14", idX: 22, idY: -20, anchor: "start" },
+    { label: "02", id: "ID 0",  idX: 0,   idY: -25, anchor: "middle" },
+    { label: "22", id: "ID 3",  idX: -22, idY: -20, anchor: "end" },
+    { label: "32", id: "ID 2",  idX: 22,  idY: -20, anchor: "start" },
+    { label: "42", id: "ID 16", idX: 22,  idY: -20, anchor: "start" },
+
+    { label: "11", id: "ID 5",  idX: -22, idY: 20,  anchor: "end" },
+    { label: "21", id: "ID 4",  idX: 22,  idY: 20,  anchor: "start" },
+
+    { label: "30", id: "ID 1",  idX: 0,   idY: -25, anchor: "middle" },
+    { label: "40", id: "ID 15", idX: 22,  idY: -20, anchor: "start" },
+    { label: "50", id: "ID 14", idX: 22,  idY: -20, anchor: "start" },
   ];
 
-  // Define edges with their style (thick or thin)
-  // Starting from scratch: no connections yet — all nodes are isolated
-  /** @type {Array<{from: string, to: string, type: string}>} */
-  const edges = [];
+  /** @type {Map<string, {id: string, idX: number, idY: number, anchor: string}>} */
+  const metaByLabel = new Map(nodeMeta.map(m => [m.label, m]));
 
   // Map node col/row to SVG canvas coordinates
   /**
-   * @param {{col: number, row: number}} node
+   * @param {number} col
+   * @param {number} row
    */
-  function getSvgCoords(node) {
+  function getSvgCoords(col, row) {
     const startX = 80;
     const startY = 430;
     const stepX = 90;
     const stepY = 90;
     return {
-      cx: startX + node.col * stepX,
-      cy: startY - node.row * stepY
+      cx: startX + col * stepX,
+      cy: startY - row * stepY
     };
   }
 
-  // Pre-calculate SVG coordinates for all nodes
-  const svgNodes = nodes.map(node => {
-    const coords = getSvgCoords(node);
-    return {
-      ...node,
-      cx: coords.cx,
-      cy: coords.cy
-    };
-  });
+  // ── CONSTRUCCIÓN REACTIVA DEL LABERINTO ───────────────────────
+  // El grafo del planificador manda; si no llegó, se usa el de respaldo.
+  $: connections = mazeGraph?.graph_connections ?? FALLBACK_CONNECTIONS;
+  $: cellSize    = mazeGraph?.cell_size ?? FALLBACK_CELL_SIZE;
+  $: livePlanner = mazeGraph !== null;
 
-  // Find node by label helper
   /**
-   * @param {string} label
+   * Convierte cada nodo del grafo en su representación SVG. La posición sale de
+   * `positions` (en cm) cuando viene del planificador; si no, del propio label,
+   * donde el primer dígito es la columna y el segundo la fila.
+   * @param {Record<string, string[]>} conns
+   * @param {{ nodes: string[], positions: Record<string, number[]> } | null} graph
+   * @param {number} cell
    */
-  function findSvgNode(label) {
-    return svgNodes.find(n => n.label === label);
+  function buildSvgNodes(conns, graph, cell) {
+    const labels = graph?.nodes ?? Object.keys(conns);
+
+    return labels.map(label => {
+      const pos = graph?.positions?.[label];
+      const col = pos ? pos[0] / cell : Number(label[0]);
+      const row = pos ? pos[1] / cell : Number(label[1]);
+      const meta = metaByLabel.get(label);
+
+      return {
+        label,
+        col,
+        row,
+        x: col * cell,
+        y: row * cell,
+        id: meta?.id ?? null,
+        idX: meta?.idX ?? 0,
+        idY: meta?.idY ?? 0,
+        anchor: meta?.anchor ?? 'middle',
+        ...getSvgCoords(col, row),
+      };
+    });
   }
 
+  $: svgNodes = buildSvgNodes(connections, mazeGraph, cellSize);
+  $: nodesByLabel = new Map(svgNodes.map(n => [n.label, n]));
+
+  /**
+   * Aristas no dirigidas. Igual que `construir_grafo_base` en Ayolo_cuda, una
+   * conexión solo cuenta si ambos nodos se declaran vecinos mutuamente.
+   * @param {Record<string, string[]>} conns
+   * @param {Map<string, any>} byLabel
+   */
+  function buildEdges(conns, byLabel) {
+    /** @type {Array<{from: string, to: string, key: string}>} */
+    const result = [];
+    for (const [from, neighbors] of Object.entries(conns)) {
+      for (const to of neighbors) {
+        if (from >= to) continue;                       // dedupe: una sola dirección
+        if (!conns[to]?.includes(from)) continue;       // debe ser mutua
+        if (!byLabel.has(from) || !byLabel.has(to)) continue;
+        result.push({ from, to, key: `${from}|${to}` });
+      }
+    }
+    return result;
+  }
+
+  $: edges = buildEdges(connections, nodesByLabel);
+
+  // ── ESTADO DEL PLANIFICADOR ───────────────────────────────────
+  /** @type {string[]} */
+  $: routePath = plannerRoute?.ruta_completa ?? [];
+  $: blockedNode = plannerRoute?.nodo_bloqueado ?? null;
+  $: destNode = plannerRoute?.nodo_destino ?? (routePath.length ? routePath[routePath.length - 1] : null);
+  $: noPath = plannerRoute !== null && routePath.length === 0;
+
+  /**
+   * Polilínea continua de la ruta A*. Un único `polyline` (en vez de un `line`
+   * por tramo) mantiene el dash animado fluyendo sin reiniciarse en cada nodo.
+   * @param {string[]} path
+   * @param {Map<string, any>} byLabel
+   */
+  function buildRoutePoints(path, byLabel) {
+    if (path.length < 2) return '';
+    const pts = path.map(l => byLabel.get(l)).filter(Boolean);
+    if (pts.length < 2) return '';
+    return pts.map(n => `${n.cx},${n.cy}`).join(' ');
+  }
+
+  $: routePoints = buildRoutePoints(routePath, nodesByLabel);
+
+  /** Aristas que tocan el nodo bloqueado: se atenúan para explicar el desvío. */
+  $: blockedEdgeKeys = new Set(
+    blockedNode ? edges.filter(e => e.from === blockedNode || e.to === blockedNode).map(e => e.key) : []
+  );
+
+  // ── NODO DEL ROBOT ────────────────────────────────────────────
   // Find closest node to robot x, y coordinates
   /**
    * @param {number} x
    * @param {number} y
+   * @param {any[]} candidates
    */
-  function getRobotNode(x, y) {
-    if (x === undefined || y === undefined) return null;
-    const rx = x;
-    const ry = y;
+  function getClosestNode(x, y, candidates) {
+    if (x === undefined || y === undefined || !candidates.length) return null;
 
     let minDistance = Infinity;
     let closestNode = null;
 
-    for (const node of nodes) {
-      const dist = Math.hypot(node.x - rx, node.y - ry);
+    for (const node of candidates) {
+      const dist = Math.hypot(node.x - x, node.y - y);
       if (dist < minDistance) {
         minDistance = dist;
         closestNode = node;
       }
     }
-    
-    // Map closestNode to svgNode to get cx, cy
-    if (closestNode) {
-      return findSvgNode(closestNode.label);
-    }
-    return null;
+    return closestNode;
   }
 
-  // Reactive value for the robot's current node
-  $: robotNode = (telemetry && telemetry.posX !== undefined && telemetry.posY !== undefined)
-    ? getRobotNode(telemetry.posX, telemetry.posY)
-    : findSvgNode("00") || null;
+  // Prioridad: nodo publicado por la cámara → nodo del payload de ruta →
+  // cálculo local por cercanía. Así el mapa nunca discrepa del planificador.
+  $: robotNode =
+    nodesByLabel.get(robotNodeLabel) ??
+    nodesByLabel.get(plannerRoute?.nodo_actual ?? '') ??
+    ((telemetry && telemetry.posX !== undefined && telemetry.posY !== undefined)
+      ? getClosestNode(telemetry.posX, telemetry.posY, svgNodes)
+      : nodesByLabel.get('00')) ??
+    null;
 </script>
 
 <section class="view" id="view-bodega">
@@ -295,29 +382,44 @@
             <!-- Título del Planificador -->
             <text x="305" y="35" class="planner-title-label" text-anchor="middle">Planificador A*</text>
 
-            <!-- Dibujar Conexiones (Aristas) -->
-            {#each edges as edge}
-              {@const fromNode = findSvgNode(edge.from)}
-              {@const toNode = findSvgNode(edge.to)}
+            <!-- Dibujar Conexiones (Aristas) del grafo del planificador -->
+            {#each edges as edge (edge.key)}
+              {@const fromNode = nodesByLabel.get(edge.from)}
+              {@const toNode = nodesByLabel.get(edge.to)}
               {#if fromNode && toNode}
                 <line
                   x1={fromNode.cx}
                   y1={fromNode.cy}
                   x2={toNode.cx}
                   y2={toNode.cy}
-                  class="map-edge map-edge--{edge.type}"
+                  class="map-edge {blockedEdgeKeys.has(edge.key) ? 'map-edge--blocked' : 'map-edge--base'}"
                 />
               {/if}
             {/each}
 
+            <!-- Ruta A* — polilínea continua con flujo animado hacia el destino -->
+            {#if routePoints}
+              <polyline points={routePoints} class="map-route-halo" />
+              <polyline points={routePoints} class="map-route" filter="url(#glow)" />
+            {/if}
+
+            <!-- Anillo del nodo destino -->
+            {#if destNode && nodesByLabel.has(destNode)}
+              {@const dest = nodesByLabel.get(destNode)}
+              <circle cx={dest.cx} cy={dest.cy} r="23" class="map-node-dest-ring" />
+            {/if}
+
             <!-- Dibujar Nodos -->
-            {#each svgNodes as node}
+            {#each svgNodes as node (node.label)}
               <!-- Círculo del nodo -->
               <circle
                 cx={node.cx}
                 cy={node.cy}
                 r="16"
-                class="map-node-circle {robotNode?.label === node.label ? 'map-node-circle--robot' : ''}"
+                class="map-node-circle
+                  {robotNode?.label === node.label ? 'map-node-circle--robot' : ''}
+                  {destNode === node.label ? 'map-node-circle--dest' : ''}
+                  {blockedNode === node.label ? 'map-node-circle--blocked' : ''}"
               />
               <!-- Texto dentro del nodo (número de celda, ej: "04") -->
               <text
@@ -341,6 +443,15 @@
                 </text>
               {/if}
             {/each}
+
+            <!-- Aspa sobre el nodo bloqueado por un obstáculo detectado -->
+            {#if blockedNode && nodesByLabel.has(blockedNode)}
+              {@const blk = nodesByLabel.get(blockedNode)}
+              <g class="map-node-blocked-mark" filter="url(#red-glow)">
+                <line x1={blk.cx - 9} y1={blk.cy - 9} x2={blk.cx + 9} y2={blk.cy + 9} />
+                <line x1={blk.cx + 9} y1={blk.cy - 9} x2={blk.cx - 9} y2={blk.cy + 9} />
+              </g>
+            {/if}
 
             <!-- Indicador Rojo de Posición del Robot -->
             {#if robotNode}
@@ -370,13 +481,39 @@
         <div class="map-legend">
           <span class="legend-item"><span class="robot-marker-sm" style="color: #ff453a;">●</span> Robot</span>
           <span class="legend-item"><span class="node-marker-sm">○</span> Nodos</span>
-          <span class="legend-item"><span class="edge-thick-marker-sm">━</span> Principal</span>
-          <span class="legend-item"><span class="edge-thin-marker-sm">╌</span> Secundario</span>
+          <span class="legend-item"><span class="edge-base-marker-sm">━</span> Conexión</span>
+          <span class="legend-item"><span class="edge-route-marker-sm">━</span> Ruta A*</span>
+          {#if blockedNode}
+            <span class="legend-item"><span class="blocked-marker-sm">✕</span> Bloqueado</span>
+          {/if}
           <span class="legend-item" style="margin-left: auto;">
             Telemetría: <span style="color: var(--secondary); font-family: var(--font-mono); font-weight: bold;">
               ({telemetry?.posX?.toFixed(1) ?? '0.0'}, {telemetry?.posY?.toFixed(1) ?? '0.0'}) cm
             </span>
           </span>
+        </div>
+
+        <!-- Estado del planificador -->
+        <div class="planner-status">
+          <span class="planner-chip {livePlanner ? 'planner-chip--live' : 'planner-chip--static'}">
+            {livePlanner ? 'GRAFO EN VIVO' : 'GRAFO ESTÁTICO'}
+          </span>
+          {#if noPath}
+            <span class="planner-detail planner-detail--error">Sin ruta viable hacia {destNode ?? '—'}</span>
+          {:else if routePath.length > 1}
+            <span class="planner-detail">
+              Ruta de <strong>{routePath.length}</strong> nodos ·
+              siguiente <strong>{plannerRoute?.nodo_siguiente ?? '—'}</strong> ·
+              destino <strong>{destNode ?? '—'}</strong>
+            </span>
+          {:else if plannerRoute}
+            <span class="planner-detail">Robot en destino <strong>{destNode ?? '—'}</strong></span>
+          {:else}
+            <span class="planner-detail">Esperando ruta del planificador…</span>
+          {/if}
+          {#if blockedNode}
+            <span class="planner-detail planner-detail--error">Obstáculo en {blockedNode}</span>
+          {/if}
         </div>
       </div>
 
@@ -395,10 +532,9 @@
             <div class="elevator-row">
               {#each [0, 1, 2, 3, 4, 5] as col}
                 {@const label = `${col}${row}`}
-                {@const nodeExists = nodes.some(n => n.label === label)}
-                {#if nodeExists}
+                {#if nodesByLabel.has(label)}
                   <button
-                    class="elevator-btn {selectedNode === label ? 'elevator-btn--active' : ''} {robotNode?.label === label ? 'elevator-btn--robot' : ''}"
+                    class="elevator-btn {selectedNode === label ? 'elevator-btn--active' : ''} {robotNode?.label === label ? 'elevator-btn--robot' : ''} {blockedNode === label ? 'elevator-btn--blocked' : ''}"
                     on:click={() => {
                       selectedNode = label;
                       writeValue(
@@ -551,24 +687,81 @@
   /* Estilos de aristas y nodos */
   .map-edge {
     stroke-linecap: round;
+    transition: stroke 0.3s, opacity 0.3s;
   }
-  .map-edge--thick {
+  /* Conexión transitable del laberinto */
+  .map-edge--base {
     stroke: #2e78d6;
-    stroke-width: 6px;
+    stroke-width: 3px;
+    opacity: 0.4;
   }
-  .map-edge--thin {
-    stroke: var(--on-surface-variant);
+  /* Arista inutilizable: toca el nodo bloqueado por un obstáculo */
+  .map-edge--blocked {
+    stroke: #ff453a;
     stroke-width: 1.5px;
     stroke-dasharray: 4 4;
-    opacity: 0.5;
+    opacity: 0.35;
   }
-  
+
+  /* Ruta A* — capa base tenue + trazo animado que fluye hacia el destino */
+  .map-route-halo {
+    fill: none;
+    stroke: var(--secondary);
+    stroke-width: 7px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0.15;
+  }
+  .map-route {
+    fill: none;
+    stroke: var(--secondary);
+    stroke-width: 4px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 14 10;
+    opacity: 0.95;
+    animation: route-flow 1.2s linear infinite;
+  }
+  @keyframes route-flow {
+    to { stroke-dashoffset: -24; }
+  }
+
+  /* Anillo del nodo destino */
+  .map-node-dest-ring {
+    fill: none;
+    stroke: var(--secondary);
+    stroke-width: 2px;
+    stroke-dasharray: 3 5;
+    opacity: 0.75;
+    animation: dest-spin 12s linear infinite;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  @keyframes dest-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  /* Aspa del nodo bloqueado */
+  .map-node-blocked-mark line {
+    stroke: #ff453a;
+    stroke-width: 3px;
+    stroke-linecap: round;
+  }
+
   .map-node-circle {
     fill: #1a2238;
     stroke: #2e78d6;
     stroke-width: 2.5px;
     transition: fill 0.3s, stroke 0.3s;
   }
+  .map-node-circle--dest {
+    stroke: var(--secondary);
+  }
+  .map-node-circle--blocked {
+    fill: #3a1a1f;
+    stroke: #ff453a;
+  }
+  /* El robot manda sobre destino/bloqueado si coinciden */
   .map-node-circle--robot {
     stroke: #ff453a;
   }
@@ -630,15 +823,65 @@
     font-size: 1rem;
     line-height: 1;
   }
-  .edge-thick-marker-sm {
+  .edge-base-marker-sm {
     color: #2e78d6;
     font-weight: bold;
     font-size: 1rem;
+    opacity: 0.7;
   }
-  .edge-thin-marker-sm {
-    color: var(--on-surface-variant);
+  .edge-route-marker-sm {
+    color: var(--secondary);
+    font-weight: bold;
     font-size: 1rem;
-    opacity: 0.6;
+  }
+  .blocked-marker-sm {
+    color: #ff453a;
+    font-weight: bold;
+    font-size: 0.8rem;
+  }
+
+  /* ── ESTADO DEL PLANIFICADOR ─────────────────────────────── */
+  .planner-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    margin-top: 0.6rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid rgba(176, 198, 255, 0.08);
+    font-size: 0.62rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.04em;
+  }
+  .planner-chip {
+    font-size: 0.5rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 0.15rem 0.4rem;
+    border-radius: 3px;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+  .planner-chip--live {
+    color: var(--secondary);
+    background: rgba(125, 255, 162, 0.12);
+    border: 1px solid rgba(125, 255, 162, 0.25);
+  }
+  .planner-chip--static {
+    color: var(--on-surface-variant);
+    background: rgba(176, 198, 255, 0.08);
+    border: 1px solid rgba(176, 198, 255, 0.15);
+  }
+  .planner-detail strong {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    color: var(--on-surface);
+    font-weight: 700;
+  }
+  .planner-detail--error {
+    color: #ff453a;
+  }
+  .planner-detail--error strong {
+    color: #ff453a;
   }
 
 
@@ -721,6 +964,10 @@
   }
   .elevator-btn--robot::before {
     background: radial-gradient(circle at 50% 30%, rgba(255, 69, 58, 0.15), transparent 70%);
+  }
+  .elevator-btn--blocked {
+    border-color: rgba(255, 69, 58, 0.45);
+    color: #ff453a;
   }
   .elevator-btn--empty {
     visibility: hidden;
