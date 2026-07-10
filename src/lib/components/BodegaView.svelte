@@ -157,6 +157,7 @@
         clearInterval(mission.intervalId);
       }
     }
+    if (echoTimer) clearTimeout(echoTimer);
   });
 
   // ── GRAFO DE RESPALDO ─────────────────────────────────────────
@@ -288,17 +289,59 @@
   let pendingNode = null;
   let editError = '';
 
-  /** Grafo que se dibuja: el borrador mientras se edita, el del backend si no. */
-  $: activeConnections = editMode && draft ? draft : connections;
+  // ── ACTUALIZACIÓN OPTIMISTA AL GUARDAR ────────────────────────
+  // Al pulsar Guardar el mapa muestra el resultado de inmediato y lo mantiene
+  // hasta que el backend confirme con su eco (robot/planificador/grafo). Antes
+  // el borrador se descartaba y el mapa quedaba a la espera del eco: si el
+  // planificador tardaba o no estaba corriendo, la edición "desaparecía" y todo
+  // se veía igual que antes. Ahora la edición persiste y, cuando el eco llega,
+  // el backend reconcilia (confirma o revierte si rechazó).
+  /** Grafo aplicado localmente tras Guardar, a la espera del eco. @type {Record<string, string[]> | null} */
+  let optimisticConnections = null;
+  let awaitingEcho = false;
+  let echoTimedOut = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let echoTimer = null;
+  /** Última referencia de `mazeGraph` ya reconciliada con lo optimista. */
+  let lastEcho = null;
+
+  /** Grafo "aplicado" que ve el usuario: el optimista si hay uno pendiente de confirmar. */
+  $: appliedConnections = optimisticConnections ?? connections;
+
+  /** Grafo que se dibuja: el borrador mientras se edita, el aplicado si no. */
+  $: activeConnections = editMode && draft ? draft : appliedConnections;
   $: edges = buildEdges(activeConnections, nodesByLabel);
 
-  /** Aristas del backend, para saber qué agregó o quitó el usuario. */
-  $: savedEdgeKeys = new Set(buildEdges(connections, nodesByLabel).map(e => e.key));
+  /** Aristas ya aplicadas, para saber qué agregó o quitó el usuario en el borrador. */
+  $: savedEdgeKeys = new Set(buildEdges(appliedConnections, nodesByLabel).map(e => e.key));
 
   /** Aristas eliminadas en el borrador: se siguen dibujando, en rojo, para poder restaurarlas. */
   $: removedEdges = editMode && draft
-    ? buildEdges(connections, nodesByLabel).filter(e => !edges.some(d => d.key === e.key))
+    ? buildEdges(appliedConnections, nodesByLabel).filter(e => !edges.some(d => d.key === e.key))
     : [];
+
+  // Un eco NUEVO del planificador es la verdad: confirma la edición optimista o
+  // la revierte si fue rechazada. La limpieza va inline (no en una función) para
+  // que el compilador de Svelte recompute appliedConnections tras vaciarla.
+  $: if (mazeGraph && mazeGraph !== lastEcho) {
+    lastEcho = mazeGraph;
+    optimisticConnections = null;
+    awaitingEcho = false;
+    echoTimedOut = false;
+    if (echoTimer) { clearTimeout(echoTimer); echoTimer = null; }
+  }
+
+  // Si se pierde el canal hacia el planificador, salimos del editor y soltamos
+  // cualquier edición optimista pendiente (ya no habrá eco que la confirme).
+  $: if (!canEdit) {
+    if (editMode) cancelEdit();
+    if (optimisticConnections || awaitingEcho || echoTimedOut) {
+      optimisticConnections = null;
+      awaitingEcho = false;
+      echoTimedOut = false;
+      if (echoTimer) { clearTimeout(echoTimer); echoTimer = null; }
+    }
+  }
 
   $: addedCount = edges.filter(e => !savedEdgeKeys.has(e.key)).length;
   $: removedCount = removedEdges.length;
@@ -314,7 +357,8 @@
 
   function startEdit() {
     if (!canEdit) return;
-    draft = Object.fromEntries(Object.entries(connections).map(([k, v]) => [k, [...v]]));
+    // Partimos del grafo aplicado (incluye una edición optimista aún sin confirmar).
+    draft = Object.fromEntries(Object.entries(appliedConnections).map(([k, v]) => [k, [...v]]));
     // Los nodos sin vecinos pueden faltar en el grafo: el borrador los necesita.
     for (const n of svgNodes) if (!draft[n.label]) draft[n.label] = [];
     pendingNode = null;
@@ -331,9 +375,22 @@
 
   function saveEdit() {
     if (!draft) return;
+
+    // Aplicamos el borrador de inmediato y lo mantenemos visible hasta el eco.
+    optimisticConnections = draft;
+    awaitingEcho = true;
+    echoTimedOut = false;
+    if (echoTimer) clearTimeout(echoTimer);
+    // Si el planificador no confirma en unos segundos, dejamos la edición
+    // visible pero avisamos: probablemente Ayolo no está corriendo.
+    echoTimer = setTimeout(() => {
+      awaitingEcho = false;
+      echoTimedOut = true;
+      echoTimer = null;
+    }, 2500);
+
     publishGraph(draft);
-    // Salimos del modo editor: a partir de acá manda el eco retenido del backend.
-    // Si rechaza la edición, reemite el grafo anterior y el mapa se corrige solo.
+
     editMode = false;
     draft = null;
     pendingNode = null;
@@ -384,8 +441,6 @@
     toggleEdge(from, to);
   }
 
-  // Salir del editor si se pierde el canal hacia el planificador.
-  $: if (!canEdit && editMode) cancelEdit();
 
   // ── POSE INICIAL DEL ROBOT ────────────────────────────────────
   // θ en grados, 0 = +X (Este), creciente antihorario. Misma convención que el
@@ -546,6 +601,12 @@
           {#if editError}
             <div class="edit-error">{editError}</div>
           {/if}
+        {:else if awaitingEcho}
+          <div class="edit-ack edit-ack--pending">⟳ Enviando cambios al planificador…</div>
+        {:else if echoTimedOut}
+          <div class="edit-ack edit-ack--warn">
+            ⚠ El planificador no confirmó los cambios. Se muestran localmente; verifica que Ayolo esté corriendo.
+          </div>
         {:else if graphEdit}
           <div class="edit-ack {graphEdit.ok ? 'edit-ack--ok' : 'edit-ack--fail'}">
             {graphEdit.ok ? '✓' : '✕'} {graphEdit.mensaje}
@@ -1117,6 +1178,16 @@
     color: var(--secondary);
     background: rgba(125, 255, 162, 0.1);
     border: 1px solid rgba(125, 255, 162, 0.25);
+  }
+  .edit-ack--pending {
+    color: #2e78d6;
+    background: rgba(46, 120, 214, 0.1);
+    border: 1px solid rgba(46, 120, 214, 0.25);
+  }
+  .edit-ack--warn {
+    color: #ffcc00;
+    background: rgba(255, 204, 0, 0.1);
+    border: 1px solid rgba(255, 204, 0, 0.28);
   }
   .map-editing {
     border-color: rgba(46, 120, 214, 0.35) !important;
