@@ -24,6 +24,20 @@ export const mqttTopics = {
     distancia_recorrida:'robot/telemetria/distancia_recorrida',
     pilas:              'robot/telemetria/pilas',
   },
+  camara: {
+    x_cam:          'robot/camara/x_cam',
+    y_cam:          'robot/camara/y_cam',
+    theta_cam:      'robot/camara/theta_cam',
+    d_pared_cam:    'robot/camara/d_pared_cam',
+    nodo_actual:    'robot/camara/nodo_actual',
+    siguiente_nodo: 'robot/camara/siguiente_nodo',
+    nodo_obs:       'robot/camara/nodo_obs',
+    dist_obs:       'robot/camara/dist_obs',
+  },
+  planificador: {
+    grafo: 'robot/planificador/grafo',
+    ruta:  'robot/planificador/ruta',
+  },
   estados: {
     conexion_esp:      'robot/estados/conectado_esp',
     conexion_firebase: 'robot/estados/conectado_firebase',
