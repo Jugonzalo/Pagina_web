@@ -26,6 +26,27 @@
   /** Nodo del robot según `robot/camara/nodo_actual`. @type {string} */
   export let robotNodeLabel = '';
 
+  /**
+   * Acuse del backend a la última edición del laberinto.
+   * @type {{ ok: boolean, mensaje: string, timestamp: number } | null}
+   */
+  export let graphEdit = null;
+
+  /** Publica el laberinto editado. @type {(conns: Record<string, string[]>) => void} */
+  export let publishGraph = () => {};
+
+  /** Solo se puede editar con MQTT conectado: es el único canal hacia el planificador. */
+  export let canEdit = false;
+
+  /**
+   * Pose inicial vigente según el planificador (eco retenido).
+   * @type {{ nodo: string, theta: number, x0: number, y0: number, ok: boolean, mensaje: string } | null}
+   */
+  export let initialPose = null;
+
+  /** Declara la pose inicial del robot. @type {(pose: {nodo: string, theta: number}) => void} */
+  export let publishInitialPose = () => {};
+
   // Track the last selected node for visual feedback
   let selectedNode = '';
 
@@ -259,7 +280,154 @@
     return result;
   }
 
-  $: edges = buildEdges(connections, nodesByLabel);
+  // ── MODO EDITOR DEL LABERINTO ─────────────────────────────────
+  let editMode = false;
+  /** Copia editable de `connections`. Null fuera del modo editor. @type {Record<string, string[]> | null} */
+  let draft = null;
+  /** Primer nodo de la arista que se está trazando. @type {string | null} */
+  let pendingNode = null;
+  let editError = '';
+
+  /** Grafo que se dibuja: el borrador mientras se edita, el del backend si no. */
+  $: activeConnections = editMode && draft ? draft : connections;
+  $: edges = buildEdges(activeConnections, nodesByLabel);
+
+  /** Aristas del backend, para saber qué agregó o quitó el usuario. */
+  $: savedEdgeKeys = new Set(buildEdges(connections, nodesByLabel).map(e => e.key));
+
+  /** Aristas eliminadas en el borrador: se siguen dibujando, en rojo, para poder restaurarlas. */
+  $: removedEdges = editMode && draft
+    ? buildEdges(connections, nodesByLabel).filter(e => !edges.some(d => d.key === e.key))
+    : [];
+
+  $: addedCount = edges.filter(e => !savedEdgeKeys.has(e.key)).length;
+  $: removedCount = removedEdges.length;
+  $: hasChanges = addedCount > 0 || removedCount > 0;
+
+  /** El robot solo transita entre celdas contiguas — misma regla que valida el backend. */
+  function areAdjacent(a, b) {
+    const na = nodesByLabel.get(a);
+    const nb = nodesByLabel.get(b);
+    if (!na || !nb) return false;
+    return Math.abs(na.col - nb.col) + Math.abs(na.row - nb.row) === 1;
+  }
+
+  function startEdit() {
+    if (!canEdit) return;
+    draft = Object.fromEntries(Object.entries(connections).map(([k, v]) => [k, [...v]]));
+    // Los nodos sin vecinos pueden faltar en el grafo: el borrador los necesita.
+    for (const n of svgNodes) if (!draft[n.label]) draft[n.label] = [];
+    pendingNode = null;
+    editError = '';
+    editMode = true;
+  }
+
+  function cancelEdit() {
+    editMode = false;
+    draft = null;
+    pendingNode = null;
+    editError = '';
+  }
+
+  function saveEdit() {
+    if (!draft) return;
+    publishGraph(draft);
+    // Salimos del modo editor: a partir de acá manda el eco retenido del backend.
+    // Si rechaza la edición, reemite el grafo anterior y el mapa se corrige solo.
+    editMode = false;
+    draft = null;
+    pendingNode = null;
+    editError = '';
+  }
+
+  /** Alterna la arista a-b en el borrador, siempre en ambos sentidos. */
+  function toggleEdge(a, b) {
+    if (!draft) return;
+    const exists = draft[a].includes(b);
+    if (exists) {
+      draft[a] = draft[a].filter(n => n !== b);
+      draft[b] = draft[b].filter(n => n !== a);
+    } else {
+      draft[a] = [...draft[a], b];
+      draft[b] = [...draft[b], a];
+    }
+    draft = draft; // reactividad de Svelte
+  }
+
+  /** @param {string} label */
+  function onNodeClick(label) {
+    if (!editMode) return;
+    editError = '';
+
+    if (pendingNode === null) {
+      pendingNode = label;
+      return;
+    }
+    if (pendingNode === label) {
+      pendingNode = null;
+      return;
+    }
+    if (!areAdjacent(pendingNode, label)) {
+      editError = `${pendingNode} y ${label} no son celdas contiguas`;
+      pendingNode = label;   // encadenar: el nodo recién tocado pasa a ser el origen
+      return;
+    }
+    toggleEdge(pendingNode, label);
+    pendingNode = null;
+  }
+
+  /** Click directo sobre una arista: atajo para borrarla o restaurarla. */
+  function onEdgeClick(from, to) {
+    if (!editMode) return;
+    editError = '';
+    pendingNode = null;
+    toggleEdge(from, to);
+  }
+
+  // Salir del editor si se pierde el canal hacia el planificador.
+  $: if (!canEdit && editMode) cancelEdit();
+
+  // ── POSE INICIAL DEL ROBOT ────────────────────────────────────
+  // θ en grados, 0 = +X (Este), creciente antihorario. Misma convención que el
+  // backend y que `mapStickAngle` de los controles manuales.
+  const ORIENTACIONES = [
+    { theta: 90,  nombre: 'Norte', flecha: '↑' },
+    { theta: 180, nombre: 'Oeste', flecha: '←' },
+    { theta: 270, nombre: 'Sur',   flecha: '↓' },
+    { theta: 0,   nombre: 'Este',  flecha: '→' },
+  ];
+
+  let poseNode = '';
+  let poseTheta = 0;
+  /** Evita que el eco del backend pise lo que el usuario está eligiendo. */
+  let poseTocada = false;
+
+  // Sembrar el formulario con la pose vigente, hasta que el usuario intervenga.
+  $: if (initialPose && !poseTocada) {
+    poseNode = initialPose.nodo;
+    poseTheta = initialPose.theta;
+  }
+
+  $: poseSinAplicar =
+    poseNode !== '' &&
+    (!initialPose || initialPose.nodo !== poseNode || initialPose.theta !== poseTheta);
+
+  function aplicarPoseInicial() {
+    if (!canEdit || !poseNode) return;
+    publishInitialPose({ nodo: poseNode, theta: poseTheta });
+    poseTocada = false;   // volver a seguir el eco del backend
+  }
+
+  /** Nodos ordenados por fila descendente y columna, como se ven en el mapa. */
+  $: nodosOrdenados = [...svgNodes].sort((a, b) => b.row - a.row || a.col - b.col);
+
+  /** Punta de la flecha de orientación sobre el nodo inicial (el eje Y del SVG crece hacia abajo). */
+  function puntaFlecha(node, theta, largo) {
+    const rad = (theta * Math.PI) / 180;
+    return { x: node.cx + largo * Math.cos(rad), y: node.cy - largo * Math.sin(rad) };
+  }
+
+  $: poseNodoSvg = initialPose ? nodesByLabel.get(initialPose.nodo) : null;
 
   // ── ESTADO DEL PLANIFICADOR ───────────────────────────────────
   /** @type {string[]} */
@@ -335,8 +503,56 @@
 
       <!-- Mapa esquemático de la bodega -->
       <div class="map-card">
-        <div class="card-title">MAPA DE LA BODEGA (PLANIFICADOR A*)</div>
-        <div class="warehouse-map-container">
+        <div class="map-card-header">
+          <div class="card-title">MAPA DE LA BODEGA (PLANIFICADOR A*)</div>
+          <div class="edit-actions">
+            {#if !editMode}
+              <button
+                class="edit-btn edit-btn--start"
+                disabled={!canEdit}
+                title={canEdit ? 'Trazar o eliminar conexiones entre nodos' : 'Requiere MQTT conectado'}
+                on:click={startEdit}
+              >
+                ✎ MODIFICAR LABERINTO
+              </button>
+            {:else}
+              <button class="edit-btn edit-btn--cancel" on:click={cancelEdit}>CANCELAR</button>
+              <button
+                class="edit-btn edit-btn--save"
+                disabled={!hasChanges}
+                title={hasChanges ? 'Enviar el laberinto al planificador' : 'Sin cambios que guardar'}
+                on:click={saveEdit}
+              >
+                GUARDAR
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        {#if editMode}
+          <div class="edit-banner">
+            <span class="edit-hint">
+              {#if pendingNode}
+                Nodo <strong>{pendingNode}</strong> seleccionado — elige una celda contigua para crear o quitar la conexión.
+              {:else}
+                Haz clic en dos nodos contiguos para alternar su conexión, o en una arista para eliminarla.
+              {/if}
+            </span>
+            <span class="edit-counters">
+              <span class="edit-count edit-count--add">+{addedCount}</span>
+              <span class="edit-count edit-count--del">−{removedCount}</span>
+            </span>
+          </div>
+          {#if editError}
+            <div class="edit-error">{editError}</div>
+          {/if}
+        {:else if graphEdit}
+          <div class="edit-ack {graphEdit.ok ? 'edit-ack--ok' : 'edit-ack--fail'}">
+            {graphEdit.ok ? '✓' : '✕'} {graphEdit.mensaje}
+          </div>
+        {/if}
+
+        <div class="warehouse-map-container" class:map-editing={editMode}>
           <svg viewBox="0 0 620 500" class="maze-svg" width="100%" height="100%">
             <!-- Grilla / Papel Milimetrado de Fondo -->
             <defs>
@@ -382,20 +598,50 @@
             <!-- Título del Planificador -->
             <text x="305" y="35" class="planner-title-label" text-anchor="middle">Planificador A*</text>
 
+            <!-- Aristas eliminadas en el borrador: se muestran para poder restaurarlas -->
+            {#if editMode}
+              {#each removedEdges as edge (edge.key)}
+                {@const fromNode = nodesByLabel.get(edge.from)}
+                {@const toNode = nodesByLabel.get(edge.to)}
+                <line
+                  x1={fromNode.cx} y1={fromNode.cy} x2={toNode.cx} y2={toNode.cy}
+                  class="map-edge map-edge--removed"
+                />
+              {/each}
+            {/if}
+
             <!-- Dibujar Conexiones (Aristas) del grafo del planificador -->
             {#each edges as edge (edge.key)}
               {@const fromNode = nodesByLabel.get(edge.from)}
               {@const toNode = nodesByLabel.get(edge.to)}
               {#if fromNode && toNode}
+                {@const isNew = editMode && !savedEdgeKeys.has(edge.key)}
                 <line
                   x1={fromNode.cx}
                   y1={fromNode.cy}
                   x2={toNode.cx}
                   y2={toNode.cy}
-                  class="map-edge {blockedEdgeKeys.has(edge.key) ? 'map-edge--blocked' : 'map-edge--base'}"
+                  class="map-edge {isNew ? 'map-edge--added' : blockedEdgeKeys.has(edge.key) ? 'map-edge--blocked' : 'map-edge--base'}"
                 />
               {/if}
             {/each}
+
+            <!-- Zonas de click de las aristas (invisibles, encima de las líneas) -->
+            {#if editMode}
+              {#each [...edges, ...removedEdges] as edge (edge.key)}
+                {@const fromNode = nodesByLabel.get(edge.from)}
+                {@const toNode = nodesByLabel.get(edge.to)}
+                <line
+                  x1={fromNode.cx} y1={fromNode.cy} x2={toNode.cx} y2={toNode.cy}
+                  class="map-edge-hit"
+                  role="button"
+                  tabindex="0"
+                  aria-label="Alternar conexión {edge.from}–{edge.to}"
+                  on:click={() => onEdgeClick(edge.from, edge.to)}
+                  on:keydown={(e) => e.key === 'Enter' && onEdgeClick(edge.from, edge.to)}
+                />
+              {/each}
+            {/if}
 
             <!-- Ruta A* — polilínea continua con flujo animado hacia el destino -->
             {#if routePoints}
@@ -411,6 +657,10 @@
 
             <!-- Dibujar Nodos -->
             {#each svgNodes as node (node.label)}
+              <!-- Realce de las celdas contiguas al nodo en curso -->
+              {#if editMode && pendingNode && areAdjacent(pendingNode, node.label)}
+                <circle cx={node.cx} cy={node.cy} r="21" class="map-node-target" />
+              {/if}
               <!-- Círculo del nodo -->
               <circle
                 cx={node.cx}
@@ -419,7 +669,14 @@
                 class="map-node-circle
                   {robotNode?.label === node.label ? 'map-node-circle--robot' : ''}
                   {destNode === node.label ? 'map-node-circle--dest' : ''}
-                  {blockedNode === node.label ? 'map-node-circle--blocked' : ''}"
+                  {blockedNode === node.label ? 'map-node-circle--blocked' : ''}
+                  {pendingNode === node.label ? 'map-node-circle--pending' : ''}
+                  {editMode ? 'map-node-circle--editable' : ''}"
+                role={editMode ? 'button' : undefined}
+                tabindex={editMode ? 0 : undefined}
+                aria-label={editMode ? `Nodo ${node.label}` : undefined}
+                on:click={() => onNodeClick(node.label)}
+                on:keydown={(e) => e.key === 'Enter' && onNodeClick(node.label)}
               />
               <!-- Texto dentro del nodo (número de celda, ej: "04") -->
               <text
@@ -443,6 +700,17 @@
                 </text>
               {/if}
             {/each}
+
+            <!-- Pose inicial declarada: nodo de partida y hacia dónde mira -->
+            {#if poseNodoSvg && !editMode}
+              {@const punta = puntaFlecha(poseNodoSvg, initialPose.theta, 34)}
+              {@const base = puntaFlecha(poseNodoSvg, initialPose.theta, 18)}
+              <g class="pose-inicial-marca">
+                <circle cx={poseNodoSvg.cx} cy={poseNodoSvg.cy} r="20" class="pose-inicial-anillo" />
+                <line x1={base.x} y1={base.y} x2={punta.x} y2={punta.y} class="pose-inicial-flecha" />
+                <circle cx={punta.x} cy={punta.y} r="3.5" class="pose-inicial-punta" />
+              </g>
+            {/if}
 
             <!-- Aspa sobre el nodo bloqueado por un obstáculo detectado -->
             {#if blockedNode && nodesByLabel.has(blockedNode)}
@@ -523,6 +791,73 @@
     <!-- Columna derecha: Log + Nueva misión -->
     <div class="bodega-col">
 
+
+      <!-- Pose inicial del robot -->
+      <div class="pose-card">
+        <div class="card-title">POSE INICIAL DEL ROBOT</div>
+
+        <div class="pose-row">
+          <label class="pose-label" for="pose-nodo">Nodo de partida</label>
+          <select
+            id="pose-nodo"
+            class="pose-select"
+            bind:value={poseNode}
+            disabled={!canEdit}
+            on:change={() => (poseTocada = true)}
+          >
+            {#if poseNode === ''}
+              <option value="" disabled>— elige un nodo —</option>
+            {/if}
+            {#each nodosOrdenados as n (n.label)}
+              <option value={n.label}>{n.label}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="pose-row">
+          <span class="pose-label">Orientación</span>
+          <div class="pose-orient">
+            {#each ORIENTACIONES as o (o.theta)}
+              <button
+                class="pose-orient-btn {poseTheta === o.theta ? 'pose-orient-btn--active' : ''}"
+                disabled={!canEdit}
+                title="{o.nombre} ({o.theta}°)"
+                on:click={() => { poseTheta = o.theta; poseTocada = true; }}
+              >
+                <span class="pose-orient-flecha">{o.flecha}</span>
+                <span class="pose-orient-nombre">{o.nombre}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <button
+          class="pose-apply-btn"
+          disabled={!canEdit || !poseNode || !poseSinAplicar}
+          title={canEdit ? 'Pone a cero la odometría de la ESP32 y fija este origen' : 'Requiere MQTT conectado'}
+          on:click={aplicarPoseInicial}
+        >
+          FIJAR POSE INICIAL
+        </button>
+
+        {#if !canEdit}
+          <div class="pose-status pose-status--muted">Requiere MQTT conectado</div>
+        {:else if initialPose && !initialPose.ok}
+          <div class="pose-status pose-status--fail">✕ {initialPose.mensaje}</div>
+        {:else if initialPose}
+          <div class="pose-status pose-status--ok">
+            Vigente: nodo <strong>{initialPose.nodo}</strong> ·
+            {ORIENTACIONES.find(o => o.theta === initialPose.theta)?.nombre ?? '—'}
+            ({initialPose.theta}°) · origen ({initialPose.x0}, {initialPose.y0}) cm
+          </div>
+        {:else}
+          <div class="pose-status pose-status--muted">Esperando pose del planificador…</div>
+        {/if}
+
+        {#if poseSinAplicar && canEdit}
+          <div class="pose-status pose-status--pending">Cambios sin aplicar</div>
+        {/if}
+      </div>
 
       <!-- Tablero de nodos tipo ascensor (5×6) -->
       <div class="new-mission-card">
@@ -684,10 +1019,138 @@
     letter-spacing: 0.05em;
   }
   
+  /* ── MODO EDITOR ─────────────────────────────────────────── */
+  .map-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  .edit-actions {
+    display: flex;
+    gap: 0.4rem;
+    margin-bottom: 1rem;
+  }
+  .edit-btn {
+    font-family: inherit;
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 0.4rem 0.7rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    outline: none;
+    background: transparent;
+    white-space: nowrap;
+  }
+  .edit-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .edit-btn--start {
+    color: #2e78d6;
+    border: 1px solid rgba(46, 120, 214, 0.4);
+  }
+  .edit-btn--start:hover:not(:disabled) {
+    background: rgba(46, 120, 214, 0.12);
+    border-color: #2e78d6;
+  }
+  .edit-btn--save {
+    color: var(--secondary);
+    border: 1px solid rgba(125, 255, 162, 0.4);
+  }
+  .edit-btn--save:hover:not(:disabled) {
+    background: rgba(125, 255, 162, 0.12);
+    border-color: var(--secondary);
+  }
+  .edit-btn--cancel {
+    color: var(--on-surface-variant);
+    border: 1px solid rgba(176, 198, 255, 0.2);
+  }
+  .edit-btn--cancel:hover {
+    background: rgba(176, 198, 255, 0.08);
+  }
+
+  .edit-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.6rem;
+    padding: 0.5rem 0.7rem;
+    border-radius: var(--radius-sm);
+    background: rgba(46, 120, 214, 0.08);
+    border: 1px solid rgba(46, 120, 214, 0.2);
+    font-size: 0.62rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.03em;
+  }
+  .edit-hint strong {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    color: #2e78d6;
+  }
+  .edit-counters { display: flex; gap: 0.4rem; flex-shrink: 0; }
+  .edit-count {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-size: 0.6rem;
+    font-weight: 700;
+    padding: 0.1rem 0.35rem;
+    border-radius: 3px;
+  }
+  .edit-count--add { color: var(--secondary); background: rgba(125, 255, 162, 0.12); }
+  .edit-count--del { color: #ff453a; background: rgba(255, 69, 58, 0.12); }
+
+  .edit-error, .edit-ack {
+    margin-bottom: 0.6rem;
+    padding: 0.4rem 0.7rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.62rem;
+    letter-spacing: 0.03em;
+  }
+  .edit-error, .edit-ack--fail {
+    color: #ff453a;
+    background: rgba(255, 69, 58, 0.1);
+    border: 1px solid rgba(255, 69, 58, 0.25);
+  }
+  .edit-ack--ok {
+    color: var(--secondary);
+    background: rgba(125, 255, 162, 0.1);
+    border: 1px solid rgba(125, 255, 162, 0.25);
+  }
+  .map-editing {
+    border-color: rgba(46, 120, 214, 0.35) !important;
+  }
+
   /* Estilos de aristas y nodos */
   .map-edge {
     stroke-linecap: round;
     transition: stroke 0.3s, opacity 0.3s;
+  }
+  /* Zona de click generosa e invisible: la arista visible es muy fina para apuntarle */
+  .map-edge-hit {
+    stroke: transparent;
+    stroke-width: 16px;
+    stroke-linecap: round;
+    cursor: pointer;
+  }
+  .map-edge-hit:focus-visible {
+    stroke: rgba(176, 198, 255, 0.25);
+    outline: none;
+  }
+  /* Arista trazada en el borrador, aún sin guardar */
+  .map-edge--added {
+    stroke: var(--secondary);
+    stroke-width: 3px;
+    stroke-dasharray: 6 5;
+    opacity: 0.9;
+  }
+  /* Arista quitada en el borrador: sigue visible para poder restaurarla */
+  .map-edge--removed {
+    stroke: #ff453a;
+    stroke-width: 2px;
+    stroke-dasharray: 2 6;
+    opacity: 0.5;
   }
   /* Conexión transitable del laberinto */
   .map-edge--base {
@@ -701,6 +1164,42 @@
     stroke-width: 1.5px;
     stroke-dasharray: 4 4;
     opacity: 0.35;
+  }
+
+  /* Los adornos nunca deben robarle el click a nodos y aristas del editor */
+  .map-route,
+  .map-route-halo,
+  .map-node-dest-ring,
+  .map-node-blocked-mark,
+  .map-node-target,
+  .map-node-text,
+  .map-node-id,
+  .robot-pulsing-halo,
+  .robot-active-marker {
+    pointer-events: none;
+  }
+
+  /* Nodo clicable en modo editor */
+  .map-node-circle--editable {
+    cursor: pointer;
+  }
+  /* Doble clase: debe ganarle a --robot/--dest/--blocked, definidas más abajo */
+  .map-node-circle.map-node-circle--editable:hover {
+    stroke: var(--primary);
+  }
+  /* Nodo origen de la arista en curso */
+  .map-node-circle.map-node-circle--pending {
+    stroke: var(--primary);
+    stroke-width: 3.5px;
+    fill: #24314f;
+  }
+  /* Halo sobre las celdas contiguas válidas */
+  .map-node-target {
+    fill: none;
+    stroke: var(--primary);
+    stroke-width: 1.5px;
+    stroke-dasharray: 2 4;
+    opacity: 0.6;
   }
 
   /* Ruta A* — capa base tenue + trazo animado que fluye hacia el destino */
@@ -880,13 +1379,132 @@
   .planner-detail--error {
     color: #ff453a;
   }
-  .planner-detail--error strong {
-    color: #ff453a;
+
+
+
+
+
+  /* ── POSE INICIAL ────────────────────────────────────────── */
+  .pose-card {
+    background: var(--surface-mid);
+    border-radius: var(--radius-md);
+    padding: 1.25rem;
   }
+  .pose-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+  }
+  .pose-label {
+    font-size: 0.65rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.05em;
+    flex-shrink: 0;
+  }
+  .pose-select {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--on-surface);
+    background: var(--surface-low);
+    border: 1.5px solid rgba(46, 120, 214, 0.35);
+    border-radius: var(--radius-sm);
+    padding: 0.35rem 0.5rem;
+    cursor: pointer;
+    outline: none;
+    min-width: 6rem;
+  }
+  .pose-select:disabled { opacity: 0.4; cursor: not-allowed; }
+  .pose-select:focus { border-color: #2e78d6; }
 
+  .pose-orient {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.4rem;
+    flex: 1;
+    max-width: 16rem;
+  }
+  .pose-orient-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.1rem;
+    padding: 0.4rem 0.2rem;
+    background: linear-gradient(145deg, #1e2336, #161a2b);
+    border: 1.5px solid rgba(46, 120, 214, 0.35);
+    border-radius: var(--radius-sm);
+    color: var(--on-surface);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    outline: none;
+  }
+  .pose-orient-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .pose-orient-btn:hover:not(:disabled) {
+    border-color: rgba(46, 120, 214, 0.7);
+    transform: scale(1.05);
+  }
+  .pose-orient-btn--active {
+    border-color: #2e78d6;
+    background: linear-gradient(145deg, #1a3a6e, #162d55);
+    box-shadow: 0 0 12px rgba(46, 120, 214, 0.3);
+  }
+  .pose-orient-flecha { font-size: 1rem; line-height: 1; font-weight: 700; }
+  .pose-orient-nombre { font-size: 0.5rem; letter-spacing: 0.05em; color: var(--on-surface-variant); }
+  .pose-orient-btn--active .pose-orient-nombre { color: var(--on-surface); }
 
+  .pose-apply-btn {
+    width: 100%;
+    margin-top: 0.35rem;
+    padding: 0.5rem;
+    font-family: inherit;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--secondary);
+    background: transparent;
+    border: 1px solid rgba(125, 255, 162, 0.4);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    outline: none;
+  }
+  .pose-apply-btn:hover:not(:disabled) {
+    background: rgba(125, 255, 162, 0.12);
+    border-color: var(--secondary);
+  }
+  .pose-apply-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
+  .pose-status {
+    margin-top: 0.6rem;
+    font-size: 0.62rem;
+    letter-spacing: 0.03em;
+    text-align: center;
+  }
+  .pose-status strong {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    color: var(--on-surface);
+  }
+  .pose-status--ok { color: var(--on-surface-variant); }
+  .pose-status--fail { color: #ff453a; }
+  .pose-status--muted { color: var(--on-surface-variant); opacity: 0.6; }
+  .pose-status--pending { color: #ffcc00; }
 
+  /* Marca de la pose inicial sobre el mapa */
+  .pose-inicial-marca { pointer-events: none; }
+  .pose-inicial-anillo {
+    fill: none;
+    stroke: var(--primary);
+    stroke-width: 1.5px;
+    opacity: 0.45;
+  }
+  .pose-inicial-flecha {
+    stroke: var(--primary);
+    stroke-width: 2.5px;
+    stroke-linecap: round;
+  }
+  .pose-inicial-punta { fill: var(--primary); }
 
   /* Elevator panel */
   .elevator-panel {
