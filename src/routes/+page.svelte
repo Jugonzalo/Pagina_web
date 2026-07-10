@@ -148,7 +148,7 @@
    */
   function publishGraph(graphConnections) {
     graphEdit = null;
-    publishMQTT(mqttTopics.comandos.grafo, JSON.stringify({ graph_connections: graphConnections }));
+    publishMQTT(mqttTopics.comandos.grafo, JSON.stringify({ graph_connections: graphConnections }), { qos: 1 });
   }
 
   /**
@@ -163,7 +163,7 @@
    * @param {{ nodo: string, theta: number }} pose
    */
   function publishInitialPose(pose) {
-    publishMQTT(mqttTopics.comandos.pose_inicial, JSON.stringify(pose));
+    publishMQTT(mqttTopics.comandos.pose_inicial, JSON.stringify(pose), { qos: 1 });
   }
 
   /**
@@ -288,22 +288,23 @@
 
       // ── Planificador A* — payloads JSON retenidos ──────────────
       const P = mqttTopics.planificador;
+      // Plano de control del planificador: qos 1 para no perder ecos importantes.
       subscribeTopic(P.grafo, (raw) => {
         const parsed = parsePlannerPayload(raw, P.grafo);
         if (parsed?.graph_connections) mazeGraph = parsed;
-      });
+      }, { qos: 1 });
       subscribeTopic(P.ruta, (raw) => {
         const parsed = parsePlannerPayload(raw, P.ruta);
         if (parsed) plannerRoute = parsed;
-      });
+      }, { qos: 1 });
       subscribeTopic(P.edicion, (raw) => {
         const parsed = parsePlannerPayload(raw, P.edicion);
         if (parsed) graphEdit = parsed;
-      });
+      }, { qos: 1 });
       subscribeTopic(P.pose_inicial, (raw) => {
         const parsed = parsePlannerPayload(raw, P.pose_inicial);
         if (parsed) initialPose = parsed;
-      });
+      }, { qos: 1 });
       subscribeTopic(mqttTopics.camara.nodo_actual, (v) => { robotNodeLabel = v.trim(); });
     });
 

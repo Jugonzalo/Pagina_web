@@ -111,13 +111,20 @@ export function disconnectMQTT() {
 
 /**
  * Suscribe a un tópico y registra su callback.
+ *
+ * `qos` por defecto es 0 (a lo sumo una vez), ideal para telemetría de alta
+ * frecuencia donde solo importa el último valor. Para el plano de control del
+ * planificador (grafo, ruta, ecos de edición/pose) conviene qos 1: son mensajes
+ * poco frecuentes pero importantes, y con qos 0 un eco perdido dejaría la web
+ * desincronizada del backend.
  * @param {string} topic
  * @param {(value: string) => void} handler
+ * @param {{ qos?: 0 | 1 | 2 }} [opts]
  */
-export function subscribeTopic(topic, handler) {
+export function subscribeTopic(topic, handler, opts = {}) {
   if (!client) return;
   topicHandlers.set(topic, handler);
-  client.subscribe(topic);
+  client.subscribe(topic, { qos: opts.qos ?? 0 });
 }
 
 /**
@@ -134,10 +141,11 @@ export function unsubscribeTopic(topic) {
  * Publica un valor en un tópico MQTT.
  * @param {string} topic
  * @param {string | number} value
+ * @param {{ qos?: 0 | 1 | 2 }} [opts]  qos 1 para comandos que no se pueden perder.
  */
-export function publishMQTT(topic, value) {
+export function publishMQTT(topic, value, opts = {}) {
   if (!client) return;
-  client.publish(topic, String(value));
+  client.publish(topic, String(value), { qos: opts.qos ?? 0 });
 }
 
 /**
