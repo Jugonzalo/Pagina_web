@@ -136,6 +136,22 @@
   let robotNodeLabel = '';
 
   /**
+   * Acuse de la última edición del laberinto (`robot/planificador/edicion`).
+   * @type {{ ok: boolean, mensaje: string, timestamp: number } | null}
+   */
+  let graphEdit = null;
+
+  /**
+   * Envía un laberinto editado al planificador. El backend valida, y si acepta
+   * reemite el grafo retenido: la web siempre dibuja el eco, nunca su borrador.
+   * @param {Record<string, string[]>} graphConnections
+   */
+  function publishGraph(graphConnections) {
+    graphEdit = null;
+    publishMQTT(mqttTopics.comandos.grafo, JSON.stringify({ graph_connections: graphConnections }));
+  }
+
+  /**
    * Parsea un payload JSON del planificador sin tumbar la suscripción si llega
    * un mensaje corrupto o truncado.
    * @param {string} raw
@@ -265,6 +281,10 @@
         const parsed = parsePlannerPayload(raw, P.ruta);
         if (parsed) plannerRoute = parsed;
       });
+      subscribeTopic(P.edicion, (raw) => {
+        const parsed = parsePlannerPayload(raw, P.edicion);
+        if (parsed) graphEdit = parsed;
+      });
       subscribeTopic(mqttTopics.camara.nodo_actual, (v) => { robotNodeLabel = v.trim(); });
     });
 
@@ -285,6 +305,7 @@
     mazeGraph      = null;
     plannerRoute   = null;
     robotNodeLabel = '';
+    graphEdit      = null;
   }
 
   // ============================================================
@@ -687,6 +708,9 @@
         {mazeGraph}
         {plannerRoute}
         {robotNodeLabel}
+        {graphEdit}
+        {publishGraph}
+        canEdit={currentSource === 'mqtt' && $mqttStatus === 'connected'}
       />
     {/if}
   </main>

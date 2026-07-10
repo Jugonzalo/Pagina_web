@@ -26,6 +26,18 @@
   /** Nodo del robot según `robot/camara/nodo_actual`. @type {string} */
   export let robotNodeLabel = '';
 
+  /**
+   * Acuse del backend a la última edición del laberinto.
+   * @type {{ ok: boolean, mensaje: string, timestamp: number } | null}
+   */
+  export let graphEdit = null;
+
+  /** Publica el laberinto editado. @type {(conns: Record<string, string[]>) => void} */
+  export let publishGraph = () => {};
+
+  /** Solo se puede editar con MQTT conectado: es el único canal hacia el planificador. */
+  export let canEdit = false;
+
   // Track the last selected node for visual feedback
   let selectedNode = '';
 
@@ -259,7 +271,112 @@
     return result;
   }
 
-  $: edges = buildEdges(connections, nodesByLabel);
+  // ── MODO EDITOR DEL LABERINTO ─────────────────────────────────
+  let editMode = false;
+  /** Copia editable de `connections`. Null fuera del modo editor. @type {Record<string, string[]> | null} */
+  let draft = null;
+  /** Primer nodo de la arista que se está trazando. @type {string | null} */
+  let pendingNode = null;
+  let editError = '';
+
+  /** Grafo que se dibuja: el borrador mientras se edita, el del backend si no. */
+  $: activeConnections = editMode && draft ? draft : connections;
+  $: edges = buildEdges(activeConnections, nodesByLabel);
+
+  /** Aristas del backend, para saber qué agregó o quitó el usuario. */
+  $: savedEdgeKeys = new Set(buildEdges(connections, nodesByLabel).map(e => e.key));
+
+  /** Aristas eliminadas en el borrador: se siguen dibujando, en rojo, para poder restaurarlas. */
+  $: removedEdges = editMode && draft
+    ? buildEdges(connections, nodesByLabel).filter(e => !edges.some(d => d.key === e.key))
+    : [];
+
+  $: addedCount = edges.filter(e => !savedEdgeKeys.has(e.key)).length;
+  $: removedCount = removedEdges.length;
+  $: hasChanges = addedCount > 0 || removedCount > 0;
+
+  /** El robot solo transita entre celdas contiguas — misma regla que valida el backend. */
+  function areAdjacent(a, b) {
+    const na = nodesByLabel.get(a);
+    const nb = nodesByLabel.get(b);
+    if (!na || !nb) return false;
+    return Math.abs(na.col - nb.col) + Math.abs(na.row - nb.row) === 1;
+  }
+
+  function startEdit() {
+    if (!canEdit) return;
+    draft = Object.fromEntries(Object.entries(connections).map(([k, v]) => [k, [...v]]));
+    // Los nodos sin vecinos pueden faltar en el grafo: el borrador los necesita.
+    for (const n of svgNodes) if (!draft[n.label]) draft[n.label] = [];
+    pendingNode = null;
+    editError = '';
+    editMode = true;
+  }
+
+  function cancelEdit() {
+    editMode = false;
+    draft = null;
+    pendingNode = null;
+    editError = '';
+  }
+
+  function saveEdit() {
+    if (!draft) return;
+    publishGraph(draft);
+    // Salimos del modo editor: a partir de acá manda el eco retenido del backend.
+    // Si rechaza la edición, reemite el grafo anterior y el mapa se corrige solo.
+    editMode = false;
+    draft = null;
+    pendingNode = null;
+    editError = '';
+  }
+
+  /** Alterna la arista a-b en el borrador, siempre en ambos sentidos. */
+  function toggleEdge(a, b) {
+    if (!draft) return;
+    const exists = draft[a].includes(b);
+    if (exists) {
+      draft[a] = draft[a].filter(n => n !== b);
+      draft[b] = draft[b].filter(n => n !== a);
+    } else {
+      draft[a] = [...draft[a], b];
+      draft[b] = [...draft[b], a];
+    }
+    draft = draft; // reactividad de Svelte
+  }
+
+  /** @param {string} label */
+  function onNodeClick(label) {
+    if (!editMode) return;
+    editError = '';
+
+    if (pendingNode === null) {
+      pendingNode = label;
+      return;
+    }
+    if (pendingNode === label) {
+      pendingNode = null;
+      return;
+    }
+    if (!areAdjacent(pendingNode, label)) {
+      editError = `${pendingNode} y ${label} no son celdas contiguas`;
+      pendingNode = label;   // encadenar: el nodo recién tocado pasa a ser el origen
+      return;
+    }
+    toggleEdge(pendingNode, label);
+    pendingNode = null;
+  }
+
+  /** Click directo sobre una arista: atajo para borrarla o restaurarla. */
+  function onEdgeClick(from, to) {
+    if (!editMode) return;
+    editError = '';
+    pendingNode = null;
+    toggleEdge(from, to);
+  }
+
+  // Salir del editor si se pierde el canal hacia el planificador.
+  $: if (!canEdit && editMode) cancelEdit();
 
   // ── ESTADO DEL PLANIFICADOR ───────────────────────────────────
   /** @type {string[]} */
@@ -335,8 +452,56 @@
 
       <!-- Mapa esquemático de la bodega -->
       <div class="map-card">
-        <div class="card-title">MAPA DE LA BODEGA (PLANIFICADOR A*)</div>
-        <div class="warehouse-map-container">
+        <div class="map-card-header">
+          <div class="card-title">MAPA DE LA BODEGA (PLANIFICADOR A*)</div>
+          <div class="edit-actions">
+            {#if !editMode}
+              <button
+                class="edit-btn edit-btn--start"
+                disabled={!canEdit}
+                title={canEdit ? 'Trazar o eliminar conexiones entre nodos' : 'Requiere MQTT conectado'}
+                on:click={startEdit}
+              >
+                ✎ MODIFICAR LABERINTO
+              </button>
+            {:else}
+              <button class="edit-btn edit-btn--cancel" on:click={cancelEdit}>CANCELAR</button>
+              <button
+                class="edit-btn edit-btn--save"
+                disabled={!hasChanges}
+                title={hasChanges ? 'Enviar el laberinto al planificador' : 'Sin cambios que guardar'}
+                on:click={saveEdit}
+              >
+                GUARDAR
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        {#if editMode}
+          <div class="edit-banner">
+            <span class="edit-hint">
+              {#if pendingNode}
+                Nodo <strong>{pendingNode}</strong> seleccionado — elige una celda contigua para crear o quitar la conexión.
+              {:else}
+                Haz clic en dos nodos contiguos para alternar su conexión, o en una arista para eliminarla.
+              {/if}
+            </span>
+            <span class="edit-counters">
+              <span class="edit-count edit-count--add">+{addedCount}</span>
+              <span class="edit-count edit-count--del">−{removedCount}</span>
+            </span>
+          </div>
+          {#if editError}
+            <div class="edit-error">{editError}</div>
+          {/if}
+        {:else if graphEdit}
+          <div class="edit-ack {graphEdit.ok ? 'edit-ack--ok' : 'edit-ack--fail'}">
+            {graphEdit.ok ? '✓' : '✕'} {graphEdit.mensaje}
+          </div>
+        {/if}
+
+        <div class="warehouse-map-container" class:map-editing={editMode}>
           <svg viewBox="0 0 620 500" class="maze-svg" width="100%" height="100%">
             <!-- Grilla / Papel Milimetrado de Fondo -->
             <defs>
@@ -382,20 +547,50 @@
             <!-- Título del Planificador -->
             <text x="305" y="35" class="planner-title-label" text-anchor="middle">Planificador A*</text>
 
+            <!-- Aristas eliminadas en el borrador: se muestran para poder restaurarlas -->
+            {#if editMode}
+              {#each removedEdges as edge (edge.key)}
+                {@const fromNode = nodesByLabel.get(edge.from)}
+                {@const toNode = nodesByLabel.get(edge.to)}
+                <line
+                  x1={fromNode.cx} y1={fromNode.cy} x2={toNode.cx} y2={toNode.cy}
+                  class="map-edge map-edge--removed"
+                />
+              {/each}
+            {/if}
+
             <!-- Dibujar Conexiones (Aristas) del grafo del planificador -->
             {#each edges as edge (edge.key)}
               {@const fromNode = nodesByLabel.get(edge.from)}
               {@const toNode = nodesByLabel.get(edge.to)}
               {#if fromNode && toNode}
+                {@const isNew = editMode && !savedEdgeKeys.has(edge.key)}
                 <line
                   x1={fromNode.cx}
                   y1={fromNode.cy}
                   x2={toNode.cx}
                   y2={toNode.cy}
-                  class="map-edge {blockedEdgeKeys.has(edge.key) ? 'map-edge--blocked' : 'map-edge--base'}"
+                  class="map-edge {isNew ? 'map-edge--added' : blockedEdgeKeys.has(edge.key) ? 'map-edge--blocked' : 'map-edge--base'}"
                 />
               {/if}
             {/each}
+
+            <!-- Zonas de click de las aristas (invisibles, encima de las líneas) -->
+            {#if editMode}
+              {#each [...edges, ...removedEdges] as edge (edge.key)}
+                {@const fromNode = nodesByLabel.get(edge.from)}
+                {@const toNode = nodesByLabel.get(edge.to)}
+                <line
+                  x1={fromNode.cx} y1={fromNode.cy} x2={toNode.cx} y2={toNode.cy}
+                  class="map-edge-hit"
+                  role="button"
+                  tabindex="0"
+                  aria-label="Alternar conexión {edge.from}–{edge.to}"
+                  on:click={() => onEdgeClick(edge.from, edge.to)}
+                  on:keydown={(e) => e.key === 'Enter' && onEdgeClick(edge.from, edge.to)}
+                />
+              {/each}
+            {/if}
 
             <!-- Ruta A* — polilínea continua con flujo animado hacia el destino -->
             {#if routePoints}
@@ -411,6 +606,10 @@
 
             <!-- Dibujar Nodos -->
             {#each svgNodes as node (node.label)}
+              <!-- Realce de las celdas contiguas al nodo en curso -->
+              {#if editMode && pendingNode && areAdjacent(pendingNode, node.label)}
+                <circle cx={node.cx} cy={node.cy} r="21" class="map-node-target" />
+              {/if}
               <!-- Círculo del nodo -->
               <circle
                 cx={node.cx}
@@ -419,7 +618,14 @@
                 class="map-node-circle
                   {robotNode?.label === node.label ? 'map-node-circle--robot' : ''}
                   {destNode === node.label ? 'map-node-circle--dest' : ''}
-                  {blockedNode === node.label ? 'map-node-circle--blocked' : ''}"
+                  {blockedNode === node.label ? 'map-node-circle--blocked' : ''}
+                  {pendingNode === node.label ? 'map-node-circle--pending' : ''}
+                  {editMode ? 'map-node-circle--editable' : ''}"
+                role={editMode ? 'button' : undefined}
+                tabindex={editMode ? 0 : undefined}
+                aria-label={editMode ? `Nodo ${node.label}` : undefined}
+                on:click={() => onNodeClick(node.label)}
+                on:keydown={(e) => e.key === 'Enter' && onNodeClick(node.label)}
               />
               <!-- Texto dentro del nodo (número de celda, ej: "04") -->
               <text
@@ -684,10 +890,138 @@
     letter-spacing: 0.05em;
   }
   
+  /* ── MODO EDITOR ─────────────────────────────────────────── */
+  .map-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  .edit-actions {
+    display: flex;
+    gap: 0.4rem;
+    margin-bottom: 1rem;
+  }
+  .edit-btn {
+    font-family: inherit;
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 0.4rem 0.7rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    outline: none;
+    background: transparent;
+    white-space: nowrap;
+  }
+  .edit-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .edit-btn--start {
+    color: #2e78d6;
+    border: 1px solid rgba(46, 120, 214, 0.4);
+  }
+  .edit-btn--start:hover:not(:disabled) {
+    background: rgba(46, 120, 214, 0.12);
+    border-color: #2e78d6;
+  }
+  .edit-btn--save {
+    color: var(--secondary);
+    border: 1px solid rgba(125, 255, 162, 0.4);
+  }
+  .edit-btn--save:hover:not(:disabled) {
+    background: rgba(125, 255, 162, 0.12);
+    border-color: var(--secondary);
+  }
+  .edit-btn--cancel {
+    color: var(--on-surface-variant);
+    border: 1px solid rgba(176, 198, 255, 0.2);
+  }
+  .edit-btn--cancel:hover {
+    background: rgba(176, 198, 255, 0.08);
+  }
+
+  .edit-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.6rem;
+    padding: 0.5rem 0.7rem;
+    border-radius: var(--radius-sm);
+    background: rgba(46, 120, 214, 0.08);
+    border: 1px solid rgba(46, 120, 214, 0.2);
+    font-size: 0.62rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.03em;
+  }
+  .edit-hint strong {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    color: #2e78d6;
+  }
+  .edit-counters { display: flex; gap: 0.4rem; flex-shrink: 0; }
+  .edit-count {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-size: 0.6rem;
+    font-weight: 700;
+    padding: 0.1rem 0.35rem;
+    border-radius: 3px;
+  }
+  .edit-count--add { color: var(--secondary); background: rgba(125, 255, 162, 0.12); }
+  .edit-count--del { color: #ff453a; background: rgba(255, 69, 58, 0.12); }
+
+  .edit-error, .edit-ack {
+    margin-bottom: 0.6rem;
+    padding: 0.4rem 0.7rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.62rem;
+    letter-spacing: 0.03em;
+  }
+  .edit-error, .edit-ack--fail {
+    color: #ff453a;
+    background: rgba(255, 69, 58, 0.1);
+    border: 1px solid rgba(255, 69, 58, 0.25);
+  }
+  .edit-ack--ok {
+    color: var(--secondary);
+    background: rgba(125, 255, 162, 0.1);
+    border: 1px solid rgba(125, 255, 162, 0.25);
+  }
+  .map-editing {
+    border-color: rgba(46, 120, 214, 0.35) !important;
+  }
+
   /* Estilos de aristas y nodos */
   .map-edge {
     stroke-linecap: round;
     transition: stroke 0.3s, opacity 0.3s;
+  }
+  /* Zona de click generosa e invisible: la arista visible es muy fina para apuntarle */
+  .map-edge-hit {
+    stroke: transparent;
+    stroke-width: 16px;
+    stroke-linecap: round;
+    cursor: pointer;
+  }
+  .map-edge-hit:focus-visible {
+    stroke: rgba(176, 198, 255, 0.25);
+    outline: none;
+  }
+  /* Arista trazada en el borrador, aún sin guardar */
+  .map-edge--added {
+    stroke: var(--secondary);
+    stroke-width: 3px;
+    stroke-dasharray: 6 5;
+    opacity: 0.9;
+  }
+  /* Arista quitada en el borrador: sigue visible para poder restaurarla */
+  .map-edge--removed {
+    stroke: #ff453a;
+    stroke-width: 2px;
+    stroke-dasharray: 2 6;
+    opacity: 0.5;
   }
   /* Conexión transitable del laberinto */
   .map-edge--base {
@@ -701,6 +1035,42 @@
     stroke-width: 1.5px;
     stroke-dasharray: 4 4;
     opacity: 0.35;
+  }
+
+  /* Los adornos nunca deben robarle el click a nodos y aristas del editor */
+  .map-route,
+  .map-route-halo,
+  .map-node-dest-ring,
+  .map-node-blocked-mark,
+  .map-node-target,
+  .map-node-text,
+  .map-node-id,
+  .robot-pulsing-halo,
+  .robot-active-marker {
+    pointer-events: none;
+  }
+
+  /* Nodo clicable en modo editor */
+  .map-node-circle--editable {
+    cursor: pointer;
+  }
+  /* Doble clase: debe ganarle a --robot/--dest/--blocked, definidas más abajo */
+  .map-node-circle.map-node-circle--editable:hover {
+    stroke: var(--primary);
+  }
+  /* Nodo origen de la arista en curso */
+  .map-node-circle.map-node-circle--pending {
+    stroke: var(--primary);
+    stroke-width: 3.5px;
+    fill: #24314f;
+  }
+  /* Halo sobre las celdas contiguas válidas */
+  .map-node-target {
+    fill: none;
+    stroke: var(--primary);
+    stroke-width: 1.5px;
+    stroke-dasharray: 2 4;
+    opacity: 0.6;
   }
 
   /* Ruta A* — capa base tenue + trazo animado que fluye hacia el destino */
@@ -878,9 +1248,6 @@
     font-weight: 700;
   }
   .planner-detail--error {
-    color: #ff453a;
-  }
-  .planner-detail--error strong {
     color: #ff453a;
   }
 
