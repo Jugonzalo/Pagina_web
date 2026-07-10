@@ -25,34 +25,27 @@
   // ============================================================
 
   // --- Velocímetros de ruedas (ECharts) ---
-  const GAUGE_WHEEL_MIN      = -120;  // Valor mínimo de los velocímetros de rueda (cm/s)
-  const GAUGE_WHEEL_MAX      =  120;  // Valor máximo de los velocímetros de rueda (cm/s)
+  const GAUGE_WHEEL_MIN      = -10;   // Valor mínimo de los velocímetros de rueda (cm/s)
+  const GAUGE_WHEEL_MAX      =  30;   // Valor máximo de los velocímetros de rueda (cm/s)
 
-  // --- Velocímetro velocidad angular (ECharts) ---
-  const GAUGE_OMEGA_MIN      = -2;    // Valor mínimo del velocímetro de velocidad angular (rad/s)
-  const GAUGE_OMEGA_MAX      =  2;    // Valor máximo del velocímetro de velocidad angular (rad/s)
+
 
   // --- Velocímetro velocidad total (ECharts) ---
   const GAUGE_VTOTAL_MIN     =  0;    // Valor mínimo del velocímetro de velocidad total (cm/s)
-  const GAUGE_VTOTAL_MAX     =  50;   // Valor máximo del velocímetro de velocidad total (cm/s)
+  const GAUGE_VTOTAL_MAX     =  30;   // Valor máximo del velocímetro de velocidad total (cm/s)
 
-  // --- Gráfico scatter de coordenadas (Chart.js) ---
-  const SCATTER_X_MIN        = -10;   // Eje X mínimo del scatter (cm)
-  const SCATTER_X_MAX        =  160;  // Eje X máximo del scatter (cm)
-  const SCATTER_Y_MIN        = -10;   // Eje Y mínimo del scatter (cm)
-  const SCATTER_Y_MAX        =  130;  // Eje Y máximo del scatter (cm)
-  const SCATTER_MAX_POINTS   = 200;   // Máximo de puntos históricos en el scatter
+
 
   // --- Gráficos de velocidad vs tiempo (Chart.js line) ---
-  const LINE_SPEED_Y_MIN     = -120;  // Eje Y mínimo en gráficos de velocidad (cm/s)
-  const LINE_SPEED_Y_MAX     =  120;  // Eje Y máximo en gráficos de velocidad (cm/s)
+  const LINE_SPEED_Y_MIN     = -10;   // Eje Y mínimo en gráficos de velocidad (cm/s)
+  const LINE_SPEED_Y_MAX     =  30;   // Eje Y máximo en gráficos de velocidad (cm/s)
   const LINE_VTOTAL_Y_MIN    =  0;    // Eje Y mínimo en gráfico de velocidad total (cm/s)
-  const LINE_VTOTAL_Y_MAX    =  50;   // Eje Y máximo en gráfico de velocidad total (cm/s)
+  const LINE_VTOTAL_Y_MAX    =  30;   // Eje Y máximo en gráfico de velocidad total (cm/s)
   const LINE_MAX_POINTS      = 60;    // Número máximo de puntos en línea de tiempo
   const LINE_TIME_INTERVAL_MS = 500;  // Intervalo de muestreo en ms para los gráficos de línea
 
   // --- Medidores de distancia de pared ---
-  const WALL_DIST_MAX        = 100;   // Distancia máxima representable (cm)
+  const WALL_DIST_MAX        = 30;    // Distancia máxima representable (cm)
   const WALL_DIST_WARN_PCT   = 30;    // % por debajo del cual se vuelve amarillo
   const WALL_DIST_DANGER_PCT = 15;    // % por debajo del cual se vuelve rojo
 
@@ -61,25 +54,25 @@
   // ============================================================
   let chartContainerL;       // Contenedor gauge motor izquierdo
   let chartContainerR;       // Contenedor gauge motor derecho
-  let chartContainerOmega;   // Contenedor gauge velocidad angular
+
   let chartContainerVtotal;  // Contenedor gauge velocidad total
 
   // Instancias de ECharts
   let chartL;
   let chartR;
-  let chartOmega;
+
   let chartVtotal;
 
   // ============================================================
   // REFERENCIAS A CONTENEDORES DOM (Chart.js)
   // ============================================================
-  let canvasScatter;      // Scatter: trayectoria cartesiana
+
   let canvasLineL;        // Line: velocidad rueda izquierda vs tiempo
   let canvasLineR;        // Line: velocidad rueda derecha vs tiempo
   let canvasLineVtotal;   // Line: velocidad total vs tiempo
 
   // Instancias de Chart.js
-  let chartjsScatter;
+
   let chartjsLineL;
   let chartjsLineR;
   let chartjsLineVtotal;
@@ -88,9 +81,6 @@
   // HISTORIAL DE PUNTOS PARA CHART.JS
   // ============================================================
 
-  // Puntos de trayectoria (scatter)
-  /** @type {{ x: number, y: number }[]} */
-  let scatterPoints = [];
 
   // Historial de velocidad por rueda y total (line charts)
   /** @type {number[]} */
@@ -110,11 +100,8 @@
   // ============================================================
 
   /**
-   * Genera la opción de configuración para un gauge ECharts.
-   * @param {number} value  - Valor actual
-   * @param {number} min    - Valor mínimo
-   * @param {number} max    - Valor máximo
-   * @param {number} decimals - Número de decimales a mostrar
+   * Genera la opción de configuración para un gauge ECharts (sin detail interno).
+   * El valor se muestra externamente en HTML.
    */
   function getGaugeOption(value, min, max, decimals = 2) {
     return {
@@ -151,13 +138,7 @@
             distance: 15,
             fontSize: 10
           },
-          detail: {
-            valueAnimation: true,
-            formatter: `{value}`,
-            color: 'inherit',
-            fontSize: 16,
-            offsetCenter: [0, '65%']
-          },
+          detail: { show: false },
           data: [{ value: parseFloat(value.toFixed(decimals)) }]
         }
       ]
@@ -199,74 +180,14 @@
     chartR = echarts.init(chartContainerR);
     chartR.setOption(getGaugeOption(telemetry.motorR, GAUGE_WHEEL_MIN, GAUGE_WHEEL_MAX));
 
-    // Gauge velocidad angular
-    chartOmega = echarts.init(chartContainerOmega);
-    chartOmega.setOption(getGaugeOption(telemetry.angularVel, GAUGE_OMEGA_MIN, GAUGE_OMEGA_MAX, 3));
+
 
     // Gauge velocidad total
     chartVtotal = echarts.init(chartContainerVtotal);
     chartVtotal.setOption(getGaugeOption(telemetry.v_total, GAUGE_VTOTAL_MIN, GAUGE_VTOTAL_MAX));
   }
 
-  // ============================================================
-  // INICIALIZACIÓN DE CHART.JS — SCATTER TRAYECTORIA
-  // ============================================================
-  function initScatterChart() {
-    chartjsScatter = new Chart(canvasScatter, {
-      type: 'scatter',
-      data: {
-        datasets: [
-          {
-            // Trayectoria histórica (puntos grises)
-            label: 'Trayectoria',
-            data: scatterPoints,
-            backgroundColor: 'rgba(176, 198, 255, 0.35)',
-            pointRadius: 2,
-            pointHoverRadius: 4,
-          },
-          {
-            // Posición actual (punto grande resaltado)
-            label: 'Posición actual',
-            data: [{ x: telemetry.posX, y: telemetry.posY }],
-            backgroundColor: '#7dffa2',
-            pointRadius: 8,
-            pointHoverRadius: 10,
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: { duration: 0 },  // Sin animación para tiempo real
-        plugins: {
-          legend: {
-            labels: { color: '#c2c6d7', font: { size: 10 } }
-          },
-          tooltip: {
-            callbacks: {
-              label: (ctx) => `(${ctx.parsed.x.toFixed(1)}, ${ctx.parsed.y.toFixed(1)}) cm`
-            }
-          }
-        },
-        scales: {
-          x: {
-            min: SCATTER_X_MIN,
-            max: SCATTER_X_MAX,
-            title: { display: true, text: 'X (cm)', color: '#c2c6d7', font: { size: 10 } },
-            grid:   { color: 'rgba(66,70,85,0.4)' },
-            ticks:  { color: '#c2c6d7', font: { size: 9 } }
-          },
-          y: {
-            min: SCATTER_Y_MIN,
-            max: SCATTER_Y_MAX,
-            title: { display: true, text: 'Y (cm)', color: '#c2c6d7', font: { size: 10 } },
-            grid:   { color: 'rgba(66,70,85,0.4)' },
-            ticks:  { color: '#c2c6d7', font: { size: 9 } }
-          }
-        }
-      }
-    });
-  }
+
 
   // ============================================================
   // FUNCIÓN AUXILIAR: CREAR UN LINE CHART (Chart.js)
@@ -389,7 +310,6 @@
   // ============================================================
   onMount(() => {
     initECharts();
-    initScatterChart();
     initLineCharts();
     startSampling();
 
@@ -397,9 +317,8 @@
     const handleResize = () => {
       chartL?.resize();
       chartR?.resize();
-      chartOmega?.resize();
+
       chartVtotal?.resize();
-      chartjsScatter?.resize();
       chartjsLineL?.resize();
       chartjsLineR?.resize();
       chartjsLineVtotal?.resize();
@@ -412,9 +331,8 @@
       clearInterval(samplingInterval);
       chartL?.dispose();
       chartR?.dispose();
-      chartOmega?.dispose();
+
       chartVtotal?.dispose();
-      chartjsScatter?.destroy();
       chartjsLineL?.destroy();
       chartjsLineR?.destroy();
       chartjsLineVtotal?.destroy();
@@ -437,34 +355,23 @@
   $: if (chartR && telemetry) {
     chartR.setOption({ series: [{ data: [{ value: parseFloat(telemetry.motorR.toFixed(2)) }] }] });
   }
-  // Gauge velocidad angular
-  $: if (chartOmega && telemetry) {
-    chartOmega.setOption({ series: [{ data: [{ value: parseFloat(telemetry.angularVel.toFixed(3)) }] }] });
+
+  // Velocidad total = promedio de ambos motores
+  $: if (telemetry) {
+    telemetry.v_total = (telemetry.motorR + telemetry.motorL) / 2;
   }
   // Gauge velocidad total
   $: if (chartVtotal && telemetry) {
     chartVtotal.setOption({ series: [{ data: [{ value: parseFloat(telemetry.v_total.toFixed(2)) }] }] });
   }
 
-  // ============================================================
-  // REACTIVIDAD — ACTUALIZAR SCATTER CHART (posición)
-  // ============================================================
-  $: if (chartjsScatter && telemetry) {
-    // Agregar punto nuevo a la trayectoria histórica
-    scatterPoints = [...scatterPoints, { x: telemetry.posX, y: telemetry.posY }]
-                    .slice(-SCATTER_MAX_POINTS);
 
-    // Actualizar dataset de trayectoria y posición actual
-    chartjsScatter.data.datasets[0].data = scatterPoints;
-    chartjsScatter.data.datasets[1].data = [{ x: telemetry.posX, y: telemetry.posY }];
-    chartjsScatter.update('none');
-  }
 
   // ============================================================
   // REACTIVIDAD — ÁNGULO DE LA BRÚJULA
   // El SVG rota según el yaw del robot (en grados).
   // ============================================================
-  $: compassRotation = -(telemetry?.yaw ?? 0);  // Negativo para que Norte apunte en la dirección correcta
+  $: compassRotation = 90 - (telemetry?.yaw ?? 0);  // 0° = Este; se suma 90° para que la aguja apunte al Este cuando yaw=0
 </script>
 
 <!-- ============================================================
@@ -479,91 +386,91 @@
   </header>
 
   <!-- ══════════════════════════════════════════════════════════
-       FILA 1: VELOCÍMETROS DE RUEDAS + ANGULAR + TOTAL
+       FILA 1: VELOCÍMETROS + DIRECCIÓN ANGULAR (2×2)
        ══════════════════════════════════════════════════════════ -->
-  <div class="section-title">Velocidades</div>
+  <div class="section-title">Velocidades y Orientación</div>
   <div class="gauges-row">
 
     <!-- Gauge Motor Izquierdo -->
     <div class="metric-card gauge-card">
-      <div class="metric-label">MOTOR IZQUIERDO (cm/s)</div>
-      <!-- Contenedor ECharts -->
-      <div bind:this={chartContainerL} class="gauge-container"></div>
-      <!-- Valor numérico exacto debajo del gauge -->
-      <div class="gauge-value">{telemetry.motorL.toFixed(1)} <span class="gauge-unit">cm/s</span></div>
+      <div class="metric-label">MOTOR IZQUIERDO</div>
+      <div class="gauge-with-value">
+        <div bind:this={chartContainerL} class="gauge-container"></div>
+        <div class="gauge-value-big">
+          <span class="gauge-number">{telemetry.motorL.toFixed(1)}</span>
+          <span class="gauge-unit-big">cm/s</span>
+        </div>
+      </div>
     </div>
 
     <!-- Gauge Motor Derecho -->
     <div class="metric-card gauge-card">
-      <div class="metric-label">MOTOR DERECHO (cm/s)</div>
-      <div bind:this={chartContainerR} class="gauge-container"></div>
-      <div class="gauge-value">{telemetry.motorR.toFixed(1)} <span class="gauge-unit">cm/s</span></div>
-    </div>
-
-    <!-- Gauge Velocidad Angular -->
-    <div class="metric-card gauge-card">
-      <div class="metric-label">VELOCIDAD ANGULAR (rad/s)</div>
-      <div bind:this={chartContainerOmega} class="gauge-container"></div>
-      <div class="gauge-value">{telemetry.angularVel.toFixed(4)} <span class="gauge-unit">rad/s</span></div>
+      <div class="metric-label">MOTOR DERECHO</div>
+      <div class="gauge-with-value">
+        <div bind:this={chartContainerR} class="gauge-container"></div>
+        <div class="gauge-value-big">
+          <span class="gauge-number">{telemetry.motorR.toFixed(1)}</span>
+          <span class="gauge-unit-big">cm/s</span>
+        </div>
+      </div>
     </div>
 
     <!-- Gauge Velocidad Total -->
     <div class="metric-card gauge-card">
-      <div class="metric-label">VELOCIDAD TOTAL (cm/s)</div>
-      <div bind:this={chartContainerVtotal} class="gauge-container"></div>
-      <div class="gauge-value">{telemetry.v_total.toFixed(1)} <span class="gauge-unit">cm/s</span></div>
+      <div class="metric-label">VELOCIDAD TOTAL</div>
+      <div class="gauge-with-value">
+        <div bind:this={chartContainerVtotal} class="gauge-container"></div>
+        <div class="gauge-value-big">
+          <span class="gauge-number">{telemetry.v_total.toFixed(1)}</span>
+          <span class="gauge-unit-big">cm/s</span>
+        </div>
+      </div>
     </div>
-
-  </div><!-- /gauges-row -->
-
-  <!-- ══════════════════════════════════════════════════════════
-       FILA 2: BRÚJULA (DIRECCIÓN)
-       ══════════════════════════════════════════════════════════ -->
-  <div class="section-title">Orientación</div>
-  <div class="compass-row">
 
     <!-- BRÚJULA — Dirección angular (Yaw) -->
     <div class="metric-card compass-card">
-      <div class="metric-label">DIRECCIÓN ANGULAR (YAW)</div>
+      <div class="metric-label">DIRECCIÓN ANGULAR</div>
+      <div class="gauge-with-value">
+        <!-- SVG de la brújula: el grupo interno rota según el yaw -->
+        <div class="compass-wrapper">
+          <svg class="compass-svg" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
+            <!-- Círculo exterior de fondo -->
+            <circle cx="60" cy="60" r="56" fill="#1d1f29" stroke="#424655" stroke-width="1.5"/>
 
-      <!-- SVG de la brújula: el grupo interno rota según el yaw -->
-      <div class="compass-wrapper">
-        <svg class="compass-svg" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg">
-          <!-- Círculo exterior de fondo -->
-          <circle cx="60" cy="60" r="56" fill="#1d1f29" stroke="#424655" stroke-width="1.5"/>
+            <!-- Marcas cardinales fijas -->
+            <text x="60" y="12"  text-anchor="middle" fill="#e1e1ef" font-size="9" font-weight="700">N</text>
+            <text x="112" y="64" text-anchor="middle" fill="#c2c6d7" font-size="9">E</text>
+            <text x="60" y="115" text-anchor="middle" fill="#c2c6d7" font-size="9">S</text>
+            <text x="8"  y="64"  text-anchor="middle" fill="#c2c6d7" font-size="9">O</text>
 
-          <!-- Marcas cardinales fijas -->
-          <text x="60" y="12"  text-anchor="middle" fill="#e1e1ef" font-size="9" font-weight="700">N</text>
-          <text x="112" y="64" text-anchor="middle" fill="#c2c6d7" font-size="9">E</text>
-          <text x="60" y="115" text-anchor="middle" fill="#c2c6d7" font-size="9">S</text>
-          <text x="8"  y="64"  text-anchor="middle" fill="#c2c6d7" font-size="9">O</text>
+            <!-- Marcas de grados cada 30° (fijas) -->
+            {#each [0,30,60,90,120,150,180,210,240,270,300,330] as deg}
+              <line
+                x1={60 + 48 * Math.sin(deg * Math.PI / 180)}
+                y1={60 - 48 * Math.cos(deg * Math.PI / 180)}
+                x2={60 + 53 * Math.sin(deg * Math.PI / 180)}
+                y2={60 - 53 * Math.cos(deg * Math.PI / 180)}
+                stroke="#424655" stroke-width="1.5"
+              />
+            {/each}
 
-          <!-- Marcas de grados cada 30° (fijas) -->
-          {#each [0,30,60,90,120,150,180,210,240,270,300,330] as deg}
-            <line
-              x1={60 + 48 * Math.sin(deg * Math.PI / 180)}
-              y1={60 - 48 * Math.cos(deg * Math.PI / 180)}
-              x2={60 + 53 * Math.sin(deg * Math.PI / 180)}
-              y2={60 - 53 * Math.cos(deg * Math.PI / 180)}
-              stroke="#424655" stroke-width="1.5"
-            />
-          {/each}
-
-          <!-- Grupo que rota: aguja de la brújula -->
-          <g transform="rotate({compassRotation}, 60, 60)">
-            <!-- Flecha Norte (roja) — única punta -->
-            <polygon points="60,14 56,60 60,54 64,60" fill="#fd666d"/>
-            <!-- Centro -->
-            <circle cx="60" cy="60" r="4" fill="#e1e1ef" stroke="#424655" stroke-width="1"/>
-          </g>
-        </svg>
+            <!-- Grupo que rota: aguja de la brújula -->
+            <g transform="rotate({compassRotation}, 60, 60)">
+              <!-- Flecha Norte (roja) — única punta -->
+              <polygon points="60,14 56,60 60,54 64,60" fill="#fd666d"/>
+              <!-- Centro -->
+              <circle cx="60" cy="60" r="4" fill="#e1e1ef" stroke="#424655" stroke-width="1"/>
+            </g>
+          </svg>
+        </div>
+        <div class="gauge-value-big">
+          <span class="gauge-number">{telemetry.yaw.toFixed(1)}°</span>
+          <span class="gauge-unit-big">yaw</span>
+        </div>
       </div>
-
-      <!-- Valor numérico exacto del ángulo -->
-      <div class="gauge-value">{telemetry.yaw.toFixed(1)}° <span class="gauge-unit">yaw</span></div>
     </div>
 
-  </div><!-- /compass-row -->
+  </div><!-- /gauges-row -->
 
   <!-- ══════════════════════════════════════════════════════════
        FILA 3: GRÁFICOS VELOCIDAD VS TIEMPO (Chart.js Line)
@@ -675,33 +582,7 @@
 
   </div><!-- /walls-row -->
 
-  <!-- ══════════════════════════════════════════════════════════
-       FILA 5: POSICIÓN CARTESIANA (X-Y) — GRILLA / SCATTER
-       ══════════════════════════════════════════════════════════ -->
-  <div class="section-title">Posición Cartesiana (X-Y)</div>
-  <div class="coords-full-card metric-card">
 
-    <!-- Valores numéricos actuales -->
-    <div class="coords-row">
-      <div class="coord-block">
-        <span class="coord-axis">X</span>
-        <span class="metric-value primary mono">{telemetry.posX.toFixed(1)}</span>
-        <span class="coord-unit">cm</span>
-      </div>
-      <div class="coord-separator">—</div>
-      <div class="coord-block">
-        <span class="coord-axis">Y</span>
-        <span class="metric-value primary mono">{telemetry.posY.toFixed(1)}</span>
-        <span class="coord-unit">cm</span>
-      </div>
-    </div>
-
-    <!-- Scatter chart trayectoria (Chart.js) -->
-    <div class="scatter-container">
-      <canvas bind:this={canvasScatter}></canvas>
-    </div>
-
-  </div><!-- /coords-full-card -->
 
 </section>
 
@@ -755,10 +636,10 @@
     text-transform: uppercase;
   }
 
-  /* ── FILA DE GAUGES ─────────────────────────────────────── */
+  /* ── GRID 2×2: GAUGES + BRÚJULA ─────────────────────────── */
   .gauges-row {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 1rem;
     margin-bottom: 0.5rem;
   }
@@ -769,34 +650,49 @@
     align-items: center;
     text-align: center;
   }
+
+  /* Layout: gauge a la izquierda, valor grande a la derecha */
+  .gauge-with-value {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+  }
+  .gauge-with-value .gauge-container {
+    flex: 0 0 140px;
+    height: 150px;
+  }
+
+  /* Valor numérico grande al costado del gauge */
+  .gauge-value-big {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 90px;
+  }
+  .gauge-number {
+    font-size: 2.8rem;
+    font-weight: 800;
+    font-family: var(--font-mono);
+    color: var(--primary);
+    line-height: 1;
+    letter-spacing: -0.02em;
+    text-shadow: 0 0 20px rgba(176, 198, 255, 0.3);
+  }
+  .gauge-unit-big {
+    font-size: 0.75rem;
+    color: var(--on-surface-variant);
+    font-weight: 500;
+    margin-top: 0.15rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+
   /* Contenedor del canvas ECharts — altura fija para que el gauge se renderice bien */
   .gauge-container {
     width: 100%;
     height: 170px;
-  }
-  /* Valor numérico exacto que aparece debajo del gauge */
-  .gauge-value {
-    font-size: 1.4rem;
-    font-weight: 700;
-    font-family: var(--font-mono);
-    color: var(--primary);
-    letter-spacing: 0.04em;
-  }
-  .gauge-unit {
-    font-size: 0.65rem;
-    color: var(--on-surface-variant);
-    font-weight: 400;
-    margin-left: 0.2rem;
-  }
-
-  /* ── FILA BRÚJULA (sola, centrada) ────────────────── */
-  .compass-row {
-    display: flex;
-    justify-content: center;
-    margin-bottom: 0.5rem;
-  }
-  .compass-row .compass-card {
-    width: 260px;
   }
 
   /* Tarjeta de la brújula */
@@ -817,44 +713,8 @@
     filter: drop-shadow(0 0 8px rgba(176, 198, 255, 0.3));
   }
 
-  /* Tarjeta de coordenadas + scatter */
-  .coords-card {
-    gap: 0.75rem;
-  }
-  .coords-row {
-    display: flex;
-    align-items: center;
-    gap: 1.5rem;
-    margin-top: 0.25rem;
-  }
-  .coord-block { display: flex; align-items: baseline; gap: 0.5rem; }
-  .coord-axis {
-    font-size: 0.75rem;
-    font-weight: 700;
-    color: var(--on-surface-variant);
-    letter-spacing: 0.05em;
-  }
-  .coord-unit { font-size: 0.7rem; color: var(--on-surface-variant); margin-left: 0.2rem; }
-  .coord-separator { color: var(--outline-variant); font-size: 1.2rem; }
 
-  .metric-value { font-size: 1.8rem; font-weight: 700; line-height: 1; font-family: var(--font-mono); }
-  .metric-value.primary { color: var(--primary); }
-  .metric-value.mono    { font-family: var(--font-mono); }
 
-  /* Contenedor del scatter chart — ocupa todo el ancho */
-  .coords-full-card {
-    margin-bottom: 1.5rem;
-    gap: 0.75rem;
-  }
-  .scatter-container {
-    flex: 1;
-    min-height: 320px;
-    position: relative;
-  }
-  .scatter-container canvas {
-    width: 100% !important;
-    height: 100% !important;
-  }
 
   /* ── FILA DE LINE CHARTS VELOCIDAD VS TIEMPO ────────────── */
   .line-charts-row {
@@ -949,7 +809,6 @@
   /* ── RESPONSIVE — pantallas más pequeñas ────────────────── */
   @media (max-width: 1200px) {
     .gauges-row         { grid-template-columns: repeat(2, 1fr); }
-    .orient-pos-row     { grid-template-columns: 1fr; }
     .line-charts-row    { grid-template-columns: 1fr 1fr; }
   }
   @media (max-width: 768px) {

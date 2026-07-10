@@ -43,7 +43,9 @@ export const mqttTopics = {
     v_total_ref: 'robot/comandos/v_total_ref',
     x_ref:       'robot/comandos/x_ref',
     y_ref:       'robot/comandos/y_ref',
-    w_ref:       'robot/comandos/w_ref',    
+    w_ref:       'robot/comandos/w_ref',
+    nodo_des:    'robot/comandos/nodo_des',
+    reset_0:     'robot/comandos/reset_0',
   },
 };
 

@@ -3,7 +3,7 @@
   import DatosView from '$lib/components/DatosView.svelte';
   import ControlesView from '$lib/components/ControlesView.svelte';
   import BodegaView from '$lib/components/BodegaView.svelte';
-  import ConsolaView from '$lib/components/ConsolaView.svelte';
+
 
 
   // ── Firebase ─────────────────────────────────────────────────
@@ -66,6 +66,8 @@
       v_total_ref: 'Comandos/v_total_ref',
       x_ref:       'Comandos/x_ref',
       y_ref:       'Comandos/y_ref',
+      nodo_des:    'Comandos/nodo_des',
+      reset_0:     'Comandos/reset_0',
     },
   };
 
@@ -130,8 +132,6 @@
     { time: '21:11:45', msg: 'Evitación de obstáculo detectada' },
   ];
 
-  let newMissionTarget   = '';
-  let newMissionPriority = 'MEDIA';
 
   // ============================================================
   // ESTADO DE CONTROLES MANUALES
@@ -300,10 +300,6 @@
     sendControl();
   }
 
-  function assignMission() {
-    if (!newMissionTarget.trim()) return;
-    newMissionTarget = '';
-  }
 
   function emergencyStop() {
     if (controlMode === 'VTeta') {
@@ -358,6 +354,42 @@
     writeValue(
       { firebase: FB.estados.grabar, mqtt: 'robot/estados/grabar' },
       grabando ? 1 : 0
+    );
+  }
+
+  // ============================================================
+  // RESET POSICIÓN (push-button: 1 mientras se presiona, 0 al soltar)
+  // ============================================================
+
+  let resetPosActivo = false;
+
+  function onResetPosDown() {
+    resetPosActivo = true;
+    writeValue(
+      { firebase: FB.estados.flag_pos, mqtt: 'robot/estados/flag_pos' },
+      1
+    );
+  }
+
+  function onResetPosUp() {
+    resetPosActivo = false;
+    writeValue(
+      { firebase: FB.estados.flag_pos, mqtt: 'robot/estados/flag_pos' },
+      0
+    );
+  }
+
+  // ============================================================
+  // RESET POS INICIO (toggle: 1 encendido, 0 apagado)
+  // ============================================================
+
+  let resetPosInicio = false;
+
+  function toggleResetPosInicio() {
+    resetPosInicio = !resetPosInicio;
+    writeValue(
+      { firebase: FB.comandos.reset_0, mqtt: 'robot/comandos/reset_0' },
+      resetPosInicio ? 1 : 0
     );
   }
 
@@ -561,6 +593,11 @@
     {setConnectionMode}
     {grabando}
     onToggleGrabar={toggleGrabar}
+    {resetPosActivo}
+    {onResetPosDown}
+    {onResetPosUp}
+    {resetPosInicio}
+    onToggleResetPosInicio={toggleResetPosInicio}
   />
 
   <!-- ── PANEL PRINCIPAL ───────────────────────────────────── -->
@@ -596,26 +633,8 @@
     {:else if activeView === 'bodega'}
       <BodegaView
         {robotMapPos}
-        {currentMission}
-        {activityLog}
-        bind:newMissionTarget
-        bind:newMissionPriority
-        {assignMission}
         {telemetry}
-      />
-    {:else if activeView === 'consola'}
-      <ConsolaView
-        {ROBOT_ID}
-        {telemetry}
-        duty_der={Math.floor(thrustR * 2.55)}
-        duty_izq={Math.floor(thrustL * 2.55)}
-        {teta_ref}
-        v_der_ref={comando_v_der}
-        v_izq_ref={comando_v_izq}
-        {v_total_ref}
-        {x_ref}
-        {y_ref}
-        activeSource={currentSource}
+        {writeValue}
       />
     {/if}
   </main>

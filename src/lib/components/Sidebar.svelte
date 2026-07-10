@@ -19,6 +19,16 @@
   export let grabando = false;
   /** @type {() => void} */
   export let onToggleGrabar = () => {};
+  /** @type {boolean} */
+  export let resetPosActivo = false;
+  /** @type {() => void} */
+  export let onResetPosDown = () => {};
+  /** @type {() => void} */
+  export let onResetPosUp = () => {};
+  /** @type {boolean} */
+  export let resetPosInicio = false;
+  /** @type {() => void} */
+  export let onToggleResetPosInicio = () => {};
 
   /** @param {string} status */
   function statusClass(status) {
@@ -79,14 +89,7 @@
       <span class="nav-icon">▦</span>
       <span class="nav-label">BODEGA</span>
     </button>
-    <button
-      id="btn-nav-consola"
-      class="nav-item {activeView === 'consola' ? 'nav-item--active' : ''}"
-      on:click={() => activeView = 'consola'}
-    >
-      <span class="nav-icon">⌨</span>
-      <span class="nav-label">CONSOLA</span>
-    </button>
+
   </nav>
 
   <!-- ── SELECTOR DE FUENTE DE DATOS ──────────────────── -->
@@ -202,6 +205,38 @@
     >
       <span class="rec-dot"></span>
       {grabando ? 'REC ON' : 'REC OFF'}
+    </button>
+  </div>
+
+  <!-- ── BOTÓN RESET POSICIÓN (push-button) ──────────────── -->
+  <div class="rec-section">
+    <div class="conn-mode-label">RESET POSICIÓN</div>
+    <button
+      id="btn-reset-pos"
+      class="rec-btn reset-btn {resetPosActivo ? 'reset-btn--on' : ''}"
+      title="{resetPosActivo ? 'Reseteando posición…' : 'Mantener presionado para resetear posición'}"
+      on:mousedown={onResetPosDown}
+      on:mouseup={onResetPosUp}
+      on:mouseleave={onResetPosUp}
+      on:touchstart|preventDefault={onResetPosDown}
+      on:touchend|preventDefault={onResetPosUp}
+    >
+      <span class="rec-dot"></span>
+      {resetPosActivo ? 'RESET ON' : 'RESET OFF'}
+    </button>
+  </div>
+
+  <!-- ── BOTÓN RESET POS INICIO (toggle) ─────────────────── -->
+  <div class="rec-section">
+    <div class="conn-mode-label">RESET POS INICIO</div>
+    <button
+      id="btn-reset-pos-inicio"
+      class="rec-btn reset-btn {resetPosInicio ? 'reset-btn--on' : ''}"
+      title="{resetPosInicio ? 'Desactivar reset pos inicio' : 'Activar reset pos inicio'}"
+      on:click={onToggleResetPosInicio}
+    >
+      <span class="rec-dot"></span>
+      {resetPosInicio ? 'RESET ON' : 'RESET OFF'}
     </button>
   </div>
 
@@ -476,6 +511,20 @@
     flex-shrink: 0;
   }
   .rec-btn--on .rec-dot {
+    animation: pulse 0.8s infinite;
+  }
+
+  /* Botones Reset */
+  .reset-btn:hover {
+    border-color: var(--secondary) !important;
+    color: var(--secondary) !important;
+  }
+  .reset-btn--on {
+    background: rgba(129, 212, 250, 0.12) !important;
+    border-color: var(--secondary) !important;
+    color: var(--secondary) !important;
+  }
+  .reset-btn--on .rec-dot {
     animation: pulse 0.8s infinite;
   }
 

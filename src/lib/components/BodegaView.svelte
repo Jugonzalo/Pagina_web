@@ -1,18 +1,125 @@
 <script>
-  /** @type {any} */
-  export let currentMission;
+  import { onDestroy } from 'svelte';
+  import { mqttTopics } from '$lib/mqtt.js';
+
   /** @type {any} */
   export let robotMapPos;
-  /** @type {any[]} */
-  export let activityLog;
-  /** @type {string} */
-  export let newMissionTarget;
-  /** @type {string} */
-  export let newMissionPriority;
-  /** @type {() => void} */
-  export let assignMission;
   /** @type {any} */
   export let telemetry = { posX: 0, posY: 0 };
+  /** @type {(paths: {firebase: string, mqtt: string}, value: string|number) => void} */
+  export let writeValue;
+
+  // Track the last selected node for visual feedback
+  let selectedNode = '';
+
+  // ── MISSION QUEUE (FIFO) ──────────────────────────────────────
+  /**
+   * @typedef {{
+   *   id: number,
+   *   targetNode: string,
+   *   startTime: number,
+   *   elapsedSeconds: number,
+   *   completed: boolean,
+   *   intervalId: ReturnType<typeof setInterval> | null
+   * }} Mission
+   */
+
+  /** @type {Mission[]} */
+  let missionQueue = [];
+  let missionCounter = 0;
+
+  /**
+   * Creates a new mission and starts its timer.
+   * @param {string} nodeLabel
+   */
+  function createMission(nodeLabel) {
+    missionCounter++;
+    const now = Date.now();
+
+    /** @type {Mission} */
+    const mission = {
+      id: missionCounter,
+      targetNode: nodeLabel,
+      startTime: now,
+      elapsedSeconds: 0,
+      completed: false,
+      intervalId: null,
+    };
+
+    // Start a 1-second interval timer for this mission
+    mission.intervalId = setInterval(() => {
+      const idx = missionQueue.findIndex(m => m.id === mission.id);
+      if (idx !== -1 && !missionQueue[idx].completed) {
+        missionQueue[idx].elapsedSeconds = Math.floor((Date.now() - missionQueue[idx].startTime) / 1000);
+        missionQueue = missionQueue; // trigger Svelte reactivity
+      }
+    }, 1000);
+
+    missionQueue = [...missionQueue, mission];
+  }
+
+  /**
+   * Marks a mission as completed and stops its timer.
+   * @param {number} missionId
+   */
+  function completeMission(missionId) {
+    const idx = missionQueue.findIndex(m => m.id === missionId);
+    if (idx !== -1 && !missionQueue[idx].completed) {
+      missionQueue[idx].completed = true;
+      missionQueue[idx].elapsedSeconds = Math.floor((Date.now() - missionQueue[idx].startTime) / 1000);
+      if (missionQueue[idx].intervalId) {
+        clearInterval(missionQueue[idx].intervalId);
+        missionQueue[idx].intervalId = null;
+      }
+      missionQueue = missionQueue; // trigger Svelte reactivity
+    }
+  }
+
+  /**
+   * Removes a mission from the queue and clears its timer.
+   * @param {number} missionId
+   */
+  function removeMission(missionId) {
+    const idx = missionQueue.findIndex(m => m.id === missionId);
+    if (idx !== -1) {
+      if (missionQueue[idx].intervalId) {
+        clearInterval(missionQueue[idx].intervalId);
+      }
+      missionQueue = missionQueue.filter(m => m.id !== missionId);
+    }
+  }
+
+  /**
+   * Formats seconds into mm:ss display
+   * @param {number} totalSeconds
+   * @returns {string}
+   */
+  function formatTime(totalSeconds) {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  // ── ARRIVAL DETECTION ────────────────────────────────────────
+  // Watch robotNode changes and check if any active mission's target has been reached
+  $: if (robotNode) {
+    const currentLabel = robotNode.label;
+    // Find the first incomplete mission whose target matches the robot's current node
+    for (const mission of missionQueue) {
+      if (!mission.completed && mission.targetNode === currentLabel) {
+        completeMission(mission.id);
+      }
+    }
+  }
+
+  // Clean up all intervals on component destroy
+  onDestroy(() => {
+    for (const mission of missionQueue) {
+      if (mission.intervalId) {
+        clearInterval(mission.intervalId);
+      }
+    }
+  });
 
   // Define nodes in the maze
   const nodes = [
@@ -57,38 +164,9 @@
   ];
 
   // Define edges with their style (thick or thin)
-  const edges = [
-    // Horizontal edges
-    { from: "00", to: "10", type: "thick" },
-    { from: "10", to: "20", type: "thick" },
-    { from: "20", to: "30", type: "thick" },
-    { from: "40", to: "50", type: "thin" },
-    { from: "11", to: "21", type: "thick" },
-    { from: "22", to: "32", type: "thick" },
-    { from: "03", to: "13", type: "thick" },
-    { from: "23", to: "33", type: "thick" },
-    { from: "33", to: "43", type: "thick" },
-    { from: "04", to: "14", type: "thick" },
-    { from: "14", to: "24", type: "thick" },
-    { from: "44", to: "54", type: "thick" },
-
-    // Vertical edges
-    { from: "00", to: "01", type: "thick" },
-    { from: "01", to: "02", type: "thick" },
-    { from: "03", to: "04", type: "thick" },
-    { from: "11", to: "12", type: "thick" },
-    { from: "12", to: "13", type: "thick" },
-    { from: "21", to: "22", type: "thick" },
-    { from: "23", to: "24", type: "thick" },
-    { from: "30", to: "31", type: "thick" },
-    { from: "31", to: "32", type: "thick" },
-    { from: "40", to: "41", type: "thin" },
-    { from: "41", to: "42", type: "thin" },
-    { from: "43", to: "44", type: "thick" },
-    { from: "51", to: "52", type: "thick" },
-    { from: "52", to: "53", type: "thick" },
-    { from: "53", to: "54", type: "thick" },
-  ];
+  // Starting from scratch: no connections yet — all nodes are isolated
+  /** @type {Array<{from: string, to: string, type: string}>} */
+  const edges = [];
 
   // Map node col/row to SVG canvas coordinates
   /**
@@ -161,7 +239,6 @@
 
   <header class="view-header">
     <h1 class="view-title">ESTADO DE BODEGA</h1>
-    <div class="mission-id-badge">MISIÓN: {currentMission.id}</div>
   </header>
 
   <div class="bodega-grid">
@@ -303,70 +380,100 @@
         </div>
       </div>
 
-      <!-- Misión actual -->
-      <div class="mission-card">
-        <div class="card-title">MISIÓN ACTUAL</div>
-        <div class="mission-status-badge {currentMission.status === 'EN PROGRESO' ? 'secondary' : currentMission.status === 'COMPLETADA' ? 'success' : ''}">
-          {currentMission.status}
-        </div>
-        <p class="mission-description">{currentMission.description}</p>
-        <!-- Barra de progreso de la misión -->
-        <div class="mission-progress-track">
-          <div class="mission-progress-fill" style="width: {currentMission.progress}%"></div>
-        </div>
-        <div class="mission-progress-label">{currentMission.progress}% completado</div>
-      </div>
 
     </div><!-- /bodega-col left -->
 
     <!-- Columna derecha: Log + Nueva misión -->
     <div class="bodega-col">
 
-      <!-- Registro de actividad -->
-      <div class="log-card">
-        <div class="card-title">REGISTRO DE ACTIVIDAD</div>
-        <ul class="activity-log">
-          {#each activityLog as entry}
-            <li class="log-entry">
-              <span class="log-time">{entry.time}</span>
-              <span class="log-msg">{entry.msg}</span>
-            </li>
+
+      <!-- Tablero de nodos tipo ascensor (5×6) -->
+      <div class="new-mission-card">
+        <div class="card-title">ASIGNACIÓN DE OBJETIVO</div>
+        <div class="elevator-panel">
+          {#each [4, 3, 2, 1, 0] as row}
+            <div class="elevator-row">
+              {#each [0, 1, 2, 3, 4, 5] as col}
+                {@const label = `${col}${row}`}
+                {@const nodeExists = nodes.some(n => n.label === label)}
+                {#if nodeExists}
+                  <button
+                    class="elevator-btn {selectedNode === label ? 'elevator-btn--active' : ''} {robotNode?.label === label ? 'elevator-btn--robot' : ''}"
+                    on:click={() => {
+                      selectedNode = label;
+                      writeValue(
+                        { firebase: 'Comandos/nodo_des', mqtt: mqttTopics.comandos.nodo_des },
+                        label
+                      );
+                      createMission(label);
+                    }}
+                  >
+                    {label}
+                  </button>
+                {:else}
+                  <div class="elevator-btn elevator-btn--empty"></div>
+                {/if}
+              {/each}
+            </div>
           {/each}
-        </ul>
+        </div>
+        {#if selectedNode}
+          <div class="elevator-feedback">
+            Destino seleccionado: <span class="elevator-feedback-node">{selectedNode}</span>
+          </div>
+        {/if}
       </div>
 
-      <!-- Formulario de nueva misión -->
-      <div class="new-mission-card">
-        <div class="card-title">ASIGNACIÓN DE OBJETIVOS</div>
-
-        <div class="form-group">
-          <label for="input-mission-target" class="form-label">DESTINO / OBJETIVO</label>
-          <input
-            id="input-mission-target"
-            type="text"
-            class="form-input"
-            placeholder="Ej: Estante A-03"
-            bind:value={newMissionTarget}
-          />
+      <!-- Registro de Misiones (Cola FIFO) -->
+      <div class="mission-registry-card">
+        <div class="card-title">REGISTRO DE MISIONES</div>
+        <div class="registry-container">
+          {#if missionQueue.length === 0}
+            <div class="registry-empty">
+              <span class="registry-empty-icon">📋</span>
+              <span>Sin misiones en cola</span>
+            </div>
+          {:else}
+            {#each missionQueue as mission, i (mission.id)}
+              <div class="registry-entry {mission.completed ? 'registry-entry--completed' : 'registry-entry--active'}">
+                <div class="registry-entry-index">
+                  {#if mission.completed}
+                    <span class="registry-check">✓</span>
+                  {:else}
+                    <span class="registry-number">{i + 1}</span>
+                  {/if}
+                </div>
+                <div class="registry-entry-info">
+                  <div class="registry-entry-node">
+                    Nodo destino <span class="registry-node-label">{mission.targetNode}</span>
+                  </div>
+                  <div class="registry-entry-time">
+                    Tiempo de ejecución: <span class="registry-time-value {mission.completed ? 'time-stopped' : 'time-running'}">{formatTime(mission.elapsedSeconds)}</span>
+                    {#if mission.completed}
+                      <span class="registry-status-badge badge-complete">COMPLETA</span>
+                    {:else}
+                      <span class="registry-status-badge badge-running">EN CURSO</span>
+                    {/if}
+                  </div>
+                </div>
+                <button
+                  class="registry-delete-btn"
+                  title="Eliminar misión"
+                  on:click={() => removeMission(mission.id)}
+                >
+                  ✕
+                </button>
+              </div>
+            {/each}
+          {/if}
         </div>
-
-        <div class="form-group">
-          <label for="select-priority" class="form-label">PRIORIDAD</label>
-          <select id="select-priority" class="form-input" bind:value={newMissionPriority}>
-            <option value="BAJA">BAJA</option>
-            <option value="MEDIA">MEDIA</option>
-            <option value="ALTA">ALTA</option>
-          </select>
-        </div>
-
-        <button
-          id="btn-assign-mission"
-          class="btn-primary btn-full"
-          on:click={assignMission}
-          disabled={!newMissionTarget.trim()}
-        >
-          ASIGNAR MISIÓN
-        </button>
+        {#if missionQueue.length > 0}
+          <div class="registry-footer">
+            <span class="registry-count">{missionQueue.filter(m => !m.completed).length} en cola</span>
+            <span class="registry-separator">·</span>
+            <span class="registry-count">{missionQueue.filter(m => m.completed).length} completadas</span>
+          </div>
+        {/if}
       </div>
 
     </div><!-- /bodega-col right -->
@@ -376,15 +483,7 @@
 </section>
 
 <style>
-  .mission-id-badge {
-    font-size: 0.65rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    color: var(--primary);
-    border: 1px solid var(--primary-container);
-    border-radius: var(--radius-sm);
-    padding: 0.2rem 0.6rem;
-  }
+
 
   /* ── VISTA BODEGA ───────────────────────────────────────── */
   .bodega-grid {
@@ -542,113 +641,337 @@
     opacity: 0.6;
   }
 
-  /* Tarjeta de misión */
-  .mission-status-badge {
-    display: inline-block;
-    font-size: 0.6rem;
-    font-weight: 700;
-    letter-spacing: 0.07em;
-    padding: 0.2rem 0.6rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-high);
-    color: var(--on-surface-variant);
-    margin-bottom: 0.75rem;
-  }
-  .mission-status-badge.secondary { background: rgba(125, 255, 162, 0.1); color: var(--secondary); }
-  .mission-status-badge.success   { background: rgba(125, 255, 162, 0.2); color: var(--secondary); }
 
-  .mission-description {
-    font-size: 0.85rem;
-    color: var(--on-surface);
-    margin-bottom: 1rem;
-  }
-  .mission-progress-track {
-    height: 4px;
-    background: var(--surface-bright);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-  .mission-progress-fill {
-    height: 100%;
-    background: var(--secondary);
-    border-radius: 2px;
-    transition: width 0.6s ease;
-  }
-  .mission-progress-label {
-    font-size: 0.6rem;
-    color: var(--secondary);
-    margin-top: 0.4rem;
-    letter-spacing: 0.04em;
-  }
 
-  /* Log de actividad */
-  .activity-log {
-    list-style: none;
+
+
+  /* Elevator panel */
+  .elevator-panel {
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    max-height: 200px;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--surface-bright) transparent;
+    padding: 1rem;
+    background: var(--surface-low);
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(176, 198, 255, 0.08);
   }
-  .log-entry {
+  .elevator-row {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 0.5rem;
+  }
+  .elevator-btn {
+    aspect-ratio: 1;
     display: flex;
-    gap: 0.75rem;
-    align-items: flex-start;
-    font-size: 0.75rem;
-    border-bottom: 1px solid rgba(66, 70, 85, 0.2);
-    padding-bottom: 0.4rem;
-  }
-  .log-time {
-    color: var(--tertiary);
-    font-family: var(--font-mono);
-    font-size: 0.65rem;
-    white-space: nowrap;
-    opacity: 0.8;
-  }
-  .log-msg { color: var(--on-surface-variant); }
-
-  /* Formulario nueva misión */
-  .form-group { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 0.9rem; }
-  .form-label {
-    font-size: 0.6rem;
-    font-weight: 600;
-    letter-spacing: 0.07em;
-    color: var(--on-surface-variant);
-    text-transform: uppercase;
-  }
-  .form-input {
-    background: var(--surface-high);
-    border: 1px solid rgba(66, 70, 85, 0.5);
-    border-radius: var(--radius-sm);
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
     color: var(--on-surface);
-    font-size: 0.85rem;
-    padding: 0.5rem 0.75rem;
+    background: linear-gradient(145deg, #1e2336, #161a2b);
+    border: 1.5px solid rgba(46, 120, 214, 0.35);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    position: relative;
+    overflow: hidden;
     outline: none;
-    font-family: inherit;
-    transition: border-color 0.2s, box-shadow 0.2s;
   }
-  .form-input:focus {
-    border-color: var(--primary);
-    box-shadow: 0 0 0 2px rgba(176, 198, 255, 0.1);
+  .elevator-btn::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(circle at 50% 30%, rgba(46, 120, 214, 0.12), transparent 70%);
+    pointer-events: none;
   }
-  .form-input option { background: var(--surface-high); }
+  .elevator-btn:hover {
+    border-color: rgba(46, 120, 214, 0.7);
+    background: linear-gradient(145deg, #242a42, #1a2038);
+    box-shadow: 0 0 14px rgba(46, 120, 214, 0.2), inset 0 1px 0 rgba(255,255,255,0.05);
+    transform: scale(1.05);
+  }
+  .elevator-btn:active {
+    transform: scale(0.95);
+    box-shadow: 0 0 8px rgba(46, 120, 214, 0.4), inset 0 2px 4px rgba(0,0,0,0.3);
+  }
+  .elevator-btn--active {
+    border-color: #2e78d6;
+    background: linear-gradient(145deg, #1a3a6e, #162d55);
+    color: #ffffff;
+    box-shadow: 0 0 16px rgba(46, 120, 214, 0.35), inset 0 0 8px rgba(46, 120, 214, 0.15);
+  }
+  .elevator-btn--active::after {
+    content: '';
+    position: absolute;
+    bottom: 3px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 8px;
+    height: 3px;
+    background: #2e78d6;
+    border-radius: 2px;
+    box-shadow: 0 0 6px rgba(46, 120, 214, 0.8);
+  }
+  .elevator-btn--robot {
+    border-color: rgba(255, 69, 58, 0.6);
+    box-shadow: 0 0 12px rgba(255, 69, 58, 0.25);
+  }
+  .elevator-btn--robot::before {
+    background: radial-gradient(circle at 50% 30%, rgba(255, 69, 58, 0.15), transparent 70%);
+  }
+  .elevator-btn--empty {
+    visibility: hidden;
+  }
 
-  .btn-primary {
-    padding: 0.7rem 1.5rem;
-    background: var(--primary-container);
-    color: var(--on-surface);
-    border: none;
+  .elevator-feedback {
+    margin-top: 0.75rem;
+    text-align: center;
+    font-size: 0.7rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.05em;
+  }
+  .elevator-feedback-node {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-weight: 700;
+    color: #2e78d6;
+    font-size: 0.85rem;
+  }
+
+  /* ── MISSION REGISTRY ───────────────────────────────────────── */
+  .mission-registry-card {
+    background: var(--surface-mid);
+    border-radius: var(--radius-md);
+    padding: 1.25rem;
+  }
+
+  .registry-container {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-height: 320px;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+  }
+
+  /* Scrollbar styling */
+  .registry-container::-webkit-scrollbar {
+    width: 4px;
+  }
+  .registry-container::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .registry-container::-webkit-scrollbar-thumb {
+    background: rgba(176, 198, 255, 0.15);
+    border-radius: 2px;
+  }
+  .registry-container::-webkit-scrollbar-thumb:hover {
+    background: rgba(176, 198, 255, 0.3);
+  }
+
+  /* Empty state */
+  .registry-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 2rem 1rem;
+    color: var(--on-surface-variant);
+    font-size: 0.7rem;
+    letter-spacing: 0.04em;
+    opacity: 0.6;
+  }
+  .registry-empty-icon {
+    font-size: 1.5rem;
+    opacity: 0.5;
+  }
+
+  /* Entry */
+  .registry-entry {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 0.85rem;
     border-radius: var(--radius-sm);
+    border: 1px solid rgba(176, 198, 255, 0.08);
+    background: var(--surface-low);
+    transition: all 0.3s ease;
+    animation: entry-slide-in 0.3s ease-out;
+  }
+  @keyframes entry-slide-in {
+    from {
+      opacity: 0;
+      transform: translateY(-8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .registry-entry--active {
+    border-left: 3px solid #2e78d6;
+    box-shadow: 0 0 12px rgba(46, 120, 214, 0.08);
+  }
+  .registry-entry--completed {
+    border-left: 3px solid #34c759;
+    opacity: 0.75;
+  }
+
+  /* Index circle */
+  .registry-entry-index {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.7rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .registry-number {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, rgba(46, 120, 214, 0.2), rgba(46, 120, 214, 0.05));
+    border: 1px solid rgba(46, 120, 214, 0.3);
+    color: #2e78d6;
+    font-size: 0.65rem;
+    font-weight: 700;
+  }
+  .registry-check {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, rgba(52, 199, 89, 0.2), rgba(52, 199, 89, 0.05));
+    border: 1px solid rgba(52, 199, 89, 0.3);
+    color: #34c759;
     font-size: 0.75rem;
     font-weight: 700;
-    letter-spacing: 0.06em;
-    cursor: pointer;
-    transition: opacity 0.2s, box-shadow 0.2s;
-    font-family: inherit;
   }
-  .btn-primary:hover { opacity: 0.85; box-shadow: 0 0 12px rgba(176, 198, 255, 0.15); }
-  .btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
-  .btn-primary.btn-full { width: 100%; }
+
+  /* Info */
+  .registry-entry-info {
+    flex: 1;
+    min-width: 0;
+  }
+  .registry-entry-node {
+    font-size: 0.72rem;
+    color: var(--on-surface);
+    font-weight: 500;
+    letter-spacing: 0.03em;
+    margin-bottom: 0.2rem;
+  }
+  .registry-node-label {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-weight: 700;
+    color: #2e78d6;
+    font-size: 0.8rem;
+    background: rgba(46, 120, 214, 0.1);
+    padding: 0.1rem 0.35rem;
+    border-radius: 3px;
+  }
+  .registry-entry--completed .registry-node-label {
+    color: #34c759;
+    background: rgba(52, 199, 89, 0.1);
+  }
+  .registry-entry-time {
+    font-size: 0.62rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.03em;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .registry-time-value {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-weight: 700;
+    font-size: 0.7rem;
+  }
+  .time-running {
+    color: #ffcc00;
+    animation: time-pulse 2s infinite ease-in-out;
+  }
+  .time-stopped {
+    color: #34c759;
+  }
+  @keyframes time-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
+
+  /* Status badges */
+  .registry-status-badge {
+    font-size: 0.5rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 0.15rem 0.4rem;
+    border-radius: 3px;
+    text-transform: uppercase;
+  }
+  .badge-running {
+    color: #ffcc00;
+    background: rgba(255, 204, 0, 0.12);
+    border: 1px solid rgba(255, 204, 0, 0.25);
+  }
+  .badge-complete {
+    color: #34c759;
+    background: rgba(52, 199, 89, 0.12);
+    border: 1px solid rgba(52, 199, 89, 0.25);
+  }
+
+  /* Delete button */
+  .registry-delete-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 69, 58, 0.2);
+    background: rgba(255, 69, 58, 0.06);
+    color: #ff453a;
+    font-size: 0.7rem;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: all 0.2s ease;
+    outline: none;
+  }
+  .registry-delete-btn:hover {
+    background: rgba(255, 69, 58, 0.2);
+    border-color: rgba(255, 69, 58, 0.5);
+    box-shadow: 0 0 10px rgba(255, 69, 58, 0.25);
+    transform: scale(1.1);
+  }
+  .registry-delete-btn:active {
+    transform: scale(0.9);
+  }
+
+  /* Footer */
+  .registry-footer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid rgba(176, 198, 255, 0.08);
+    font-size: 0.6rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.04em;
+  }
+  .registry-separator {
+    opacity: 0.4;
+  }
 </style>
