@@ -38,6 +38,15 @@
   /** Solo se puede editar con MQTT conectado: es el único canal hacia el planificador. */
   export let canEdit = false;
 
+  /**
+   * Pose inicial vigente según el planificador (eco retenido).
+   * @type {{ nodo: string, theta: number, x0: number, y0: number, ok: boolean, mensaje: string } | null}
+   */
+  export let initialPose = null;
+
+  /** Declara la pose inicial del robot. @type {(pose: {nodo: string, theta: number}) => void} */
+  export let publishInitialPose = () => {};
+
   // Track the last selected node for visual feedback
   let selectedNode = '';
 
@@ -378,6 +387,48 @@
   // Salir del editor si se pierde el canal hacia el planificador.
   $: if (!canEdit && editMode) cancelEdit();
 
+  // ── POSE INICIAL DEL ROBOT ────────────────────────────────────
+  // θ en grados, 0 = +X (Este), creciente antihorario. Misma convención que el
+  // backend y que `mapStickAngle` de los controles manuales.
+  const ORIENTACIONES = [
+    { theta: 90,  nombre: 'Norte', flecha: '↑' },
+    { theta: 180, nombre: 'Oeste', flecha: '←' },
+    { theta: 270, nombre: 'Sur',   flecha: '↓' },
+    { theta: 0,   nombre: 'Este',  flecha: '→' },
+  ];
+
+  let poseNode = '';
+  let poseTheta = 0;
+  /** Evita que el eco del backend pise lo que el usuario está eligiendo. */
+  let poseTocada = false;
+
+  // Sembrar el formulario con la pose vigente, hasta que el usuario intervenga.
+  $: if (initialPose && !poseTocada) {
+    poseNode = initialPose.nodo;
+    poseTheta = initialPose.theta;
+  }
+
+  $: poseSinAplicar =
+    poseNode !== '' &&
+    (!initialPose || initialPose.nodo !== poseNode || initialPose.theta !== poseTheta);
+
+  function aplicarPoseInicial() {
+    if (!canEdit || !poseNode) return;
+    publishInitialPose({ nodo: poseNode, theta: poseTheta });
+    poseTocada = false;   // volver a seguir el eco del backend
+  }
+
+  /** Nodos ordenados por fila descendente y columna, como se ven en el mapa. */
+  $: nodosOrdenados = [...svgNodes].sort((a, b) => b.row - a.row || a.col - b.col);
+
+  /** Punta de la flecha de orientación sobre el nodo inicial (el eje Y del SVG crece hacia abajo). */
+  function puntaFlecha(node, theta, largo) {
+    const rad = (theta * Math.PI) / 180;
+    return { x: node.cx + largo * Math.cos(rad), y: node.cy - largo * Math.sin(rad) };
+  }
+
+  $: poseNodoSvg = initialPose ? nodesByLabel.get(initialPose.nodo) : null;
+
   // ── ESTADO DEL PLANIFICADOR ───────────────────────────────────
   /** @type {string[]} */
   $: routePath = plannerRoute?.ruta_completa ?? [];
@@ -650,6 +701,17 @@
               {/if}
             {/each}
 
+            <!-- Pose inicial declarada: nodo de partida y hacia dónde mira -->
+            {#if poseNodoSvg && !editMode}
+              {@const punta = puntaFlecha(poseNodoSvg, initialPose.theta, 34)}
+              {@const base = puntaFlecha(poseNodoSvg, initialPose.theta, 18)}
+              <g class="pose-inicial-marca">
+                <circle cx={poseNodoSvg.cx} cy={poseNodoSvg.cy} r="20" class="pose-inicial-anillo" />
+                <line x1={base.x} y1={base.y} x2={punta.x} y2={punta.y} class="pose-inicial-flecha" />
+                <circle cx={punta.x} cy={punta.y} r="3.5" class="pose-inicial-punta" />
+              </g>
+            {/if}
+
             <!-- Aspa sobre el nodo bloqueado por un obstáculo detectado -->
             {#if blockedNode && nodesByLabel.has(blockedNode)}
               {@const blk = nodesByLabel.get(blockedNode)}
@@ -729,6 +791,73 @@
     <!-- Columna derecha: Log + Nueva misión -->
     <div class="bodega-col">
 
+
+      <!-- Pose inicial del robot -->
+      <div class="pose-card">
+        <div class="card-title">POSE INICIAL DEL ROBOT</div>
+
+        <div class="pose-row">
+          <label class="pose-label" for="pose-nodo">Nodo de partida</label>
+          <select
+            id="pose-nodo"
+            class="pose-select"
+            bind:value={poseNode}
+            disabled={!canEdit}
+            on:change={() => (poseTocada = true)}
+          >
+            {#if poseNode === ''}
+              <option value="" disabled>— elige un nodo —</option>
+            {/if}
+            {#each nodosOrdenados as n (n.label)}
+              <option value={n.label}>{n.label}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="pose-row">
+          <span class="pose-label">Orientación</span>
+          <div class="pose-orient">
+            {#each ORIENTACIONES as o (o.theta)}
+              <button
+                class="pose-orient-btn {poseTheta === o.theta ? 'pose-orient-btn--active' : ''}"
+                disabled={!canEdit}
+                title="{o.nombre} ({o.theta}°)"
+                on:click={() => { poseTheta = o.theta; poseTocada = true; }}
+              >
+                <span class="pose-orient-flecha">{o.flecha}</span>
+                <span class="pose-orient-nombre">{o.nombre}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <button
+          class="pose-apply-btn"
+          disabled={!canEdit || !poseNode || !poseSinAplicar}
+          title={canEdit ? 'Pone a cero la odometría de la ESP32 y fija este origen' : 'Requiere MQTT conectado'}
+          on:click={aplicarPoseInicial}
+        >
+          FIJAR POSE INICIAL
+        </button>
+
+        {#if !canEdit}
+          <div class="pose-status pose-status--muted">Requiere MQTT conectado</div>
+        {:else if initialPose && !initialPose.ok}
+          <div class="pose-status pose-status--fail">✕ {initialPose.mensaje}</div>
+        {:else if initialPose}
+          <div class="pose-status pose-status--ok">
+            Vigente: nodo <strong>{initialPose.nodo}</strong> ·
+            {ORIENTACIONES.find(o => o.theta === initialPose.theta)?.nombre ?? '—'}
+            ({initialPose.theta}°) · origen ({initialPose.x0}, {initialPose.y0}) cm
+          </div>
+        {:else}
+          <div class="pose-status pose-status--muted">Esperando pose del planificador…</div>
+        {/if}
+
+        {#if poseSinAplicar && canEdit}
+          <div class="pose-status pose-status--pending">Cambios sin aplicar</div>
+        {/if}
+      </div>
 
       <!-- Tablero de nodos tipo ascensor (5×6) -->
       <div class="new-mission-card">
@@ -1254,6 +1383,128 @@
 
 
 
+
+  /* ── POSE INICIAL ────────────────────────────────────────── */
+  .pose-card {
+    background: var(--surface-mid);
+    border-radius: var(--radius-md);
+    padding: 1.25rem;
+  }
+  .pose-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+  }
+  .pose-label {
+    font-size: 0.65rem;
+    color: var(--on-surface-variant);
+    letter-spacing: 0.05em;
+    flex-shrink: 0;
+  }
+  .pose-select {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--on-surface);
+    background: var(--surface-low);
+    border: 1.5px solid rgba(46, 120, 214, 0.35);
+    border-radius: var(--radius-sm);
+    padding: 0.35rem 0.5rem;
+    cursor: pointer;
+    outline: none;
+    min-width: 6rem;
+  }
+  .pose-select:disabled { opacity: 0.4; cursor: not-allowed; }
+  .pose-select:focus { border-color: #2e78d6; }
+
+  .pose-orient {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.4rem;
+    flex: 1;
+    max-width: 16rem;
+  }
+  .pose-orient-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.1rem;
+    padding: 0.4rem 0.2rem;
+    background: linear-gradient(145deg, #1e2336, #161a2b);
+    border: 1.5px solid rgba(46, 120, 214, 0.35);
+    border-radius: var(--radius-sm);
+    color: var(--on-surface);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    outline: none;
+  }
+  .pose-orient-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .pose-orient-btn:hover:not(:disabled) {
+    border-color: rgba(46, 120, 214, 0.7);
+    transform: scale(1.05);
+  }
+  .pose-orient-btn--active {
+    border-color: #2e78d6;
+    background: linear-gradient(145deg, #1a3a6e, #162d55);
+    box-shadow: 0 0 12px rgba(46, 120, 214, 0.3);
+  }
+  .pose-orient-flecha { font-size: 1rem; line-height: 1; font-weight: 700; }
+  .pose-orient-nombre { font-size: 0.5rem; letter-spacing: 0.05em; color: var(--on-surface-variant); }
+  .pose-orient-btn--active .pose-orient-nombre { color: var(--on-surface); }
+
+  .pose-apply-btn {
+    width: 100%;
+    margin-top: 0.35rem;
+    padding: 0.5rem;
+    font-family: inherit;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--secondary);
+    background: transparent;
+    border: 1px solid rgba(125, 255, 162, 0.4);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    outline: none;
+  }
+  .pose-apply-btn:hover:not(:disabled) {
+    background: rgba(125, 255, 162, 0.12);
+    border-color: var(--secondary);
+  }
+  .pose-apply-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  .pose-status {
+    margin-top: 0.6rem;
+    font-size: 0.62rem;
+    letter-spacing: 0.03em;
+    text-align: center;
+  }
+  .pose-status strong {
+    font-family: var(--font-mono, 'Courier New', monospace);
+    color: var(--on-surface);
+  }
+  .pose-status--ok { color: var(--on-surface-variant); }
+  .pose-status--fail { color: #ff453a; }
+  .pose-status--muted { color: var(--on-surface-variant); opacity: 0.6; }
+  .pose-status--pending { color: #ffcc00; }
+
+  /* Marca de la pose inicial sobre el mapa */
+  .pose-inicial-marca { pointer-events: none; }
+  .pose-inicial-anillo {
+    fill: none;
+    stroke: var(--primary);
+    stroke-width: 1.5px;
+    opacity: 0.45;
+  }
+  .pose-inicial-flecha {
+    stroke: var(--primary);
+    stroke-width: 2.5px;
+    stroke-linecap: round;
+  }
+  .pose-inicial-punta { fill: var(--primary); }
 
   /* Elevator panel */
   .elevator-panel {

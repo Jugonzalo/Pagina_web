@@ -38,6 +38,7 @@ export const mqttTopics = {
     grafo:   'robot/planificador/grafo',
     ruta:    'robot/planificador/ruta',
     edicion: 'robot/planificador/edicion',
+    pose_inicial: 'robot/planificador/pose_inicial',
   },
   estados: {
     conexion_esp:      'robot/estados/conectado_esp',
@@ -60,8 +61,9 @@ export const mqttTopics = {
     y_ref:       'robot/comandos/y_ref',
     w_ref:       'robot/comandos/w_ref',
     nodo_des:    'robot/comandos/nodo_des',
-    reset_0:     'robot/comandos/reset_0',
-    grafo:       'robot/comandos/grafo',
+    reset_0:      'robot/comandos/reset_0',
+    grafo:        'robot/comandos/grafo',
+    pose_inicial: 'robot/comandos/pose_inicial',
   },
 };
 

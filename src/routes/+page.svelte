@@ -152,6 +152,21 @@
   }
 
   /**
+   * Pose inicial vigente según el planificador (`robot/planificador/pose_inicial`).
+   * @type {{ nodo: string, theta: number, x0: number, y0: number, ok: boolean, mensaje: string } | null}
+   */
+  let initialPose = null;
+
+  /**
+   * Declara dónde arranca el robot dentro del laberinto. El backend valida,
+   * pone a cero la odometría de la ESP32 y reemite la pose aplicada.
+   * @param {{ nodo: string, theta: number }} pose
+   */
+  function publishInitialPose(pose) {
+    publishMQTT(mqttTopics.comandos.pose_inicial, JSON.stringify(pose));
+  }
+
+  /**
    * Parsea un payload JSON del planificador sin tumbar la suscripción si llega
    * un mensaje corrupto o truncado.
    * @param {string} raw
@@ -285,6 +300,10 @@
         const parsed = parsePlannerPayload(raw, P.edicion);
         if (parsed) graphEdit = parsed;
       });
+      subscribeTopic(P.pose_inicial, (raw) => {
+        const parsed = parsePlannerPayload(raw, P.pose_inicial);
+        if (parsed) initialPose = parsed;
+      });
       subscribeTopic(mqttTopics.camara.nodo_actual, (v) => { robotNodeLabel = v.trim(); });
     });
 
@@ -306,6 +325,7 @@
     plannerRoute   = null;
     robotNodeLabel = '';
     graphEdit      = null;
+    initialPose    = null;
   }
 
   // ============================================================
@@ -710,6 +730,8 @@
         {robotNodeLabel}
         {graphEdit}
         {publishGraph}
+        {initialPose}
+        {publishInitialPose}
         canEdit={currentSource === 'mqtt' && $mqttStatus === 'connected'}
       />
     {/if}
