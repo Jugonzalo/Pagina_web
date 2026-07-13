@@ -89,6 +89,14 @@
       <span class="nav-icon">▦</span>
       <span class="nav-label">BODEGA</span>
     </button>
+    <button
+      id="btn-nav-camara"
+      class="nav-item {activeView === 'camara' ? 'nav-item--active' : ''}"
+      on:click={() => activeView = 'camara'}
+    >
+      <span class="nav-icon">◎</span>
+      <span class="nav-label">CÁMARA</span>
+    </button>
 
   </nav>
 

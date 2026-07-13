@@ -3,6 +3,7 @@
   import DatosView from '$lib/components/DatosView.svelte';
   import ControlesView from '$lib/components/ControlesView.svelte';
   import BodegaView from '$lib/components/BodegaView.svelte';
+  import CamaraView from '$lib/components/CamaraView.svelte';
 
 
 
@@ -735,6 +736,8 @@
         {publishInitialPose}
         canEdit={currentSource === 'mqtt' && $mqttStatus === 'connected'}
       />
+    {:else if activeView === 'camara'}
+      <CamaraView />
     {/if}
   </main>
 
